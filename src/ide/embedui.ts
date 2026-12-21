@@ -219,7 +219,8 @@ function receiveMessage(event) {
     }
     else if (cmd == 'recordVideo') {
       recordVideo(event.data.intervalMsec, event.data.maxFrames, function(blob) {
-        if (event.data.filename) {
+        // other sites get the GIF back in the reply, but can't start a download
+        if (event.data.filename && isSameOriginMessage(event.origin, window.location.origin)) {
           saveAs(blob, event.data.filename);
         }
         event.source.postMessage({ack:cmd, gif:blob}, event.origin);

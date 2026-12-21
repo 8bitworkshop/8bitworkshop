@@ -1233,7 +1233,8 @@ function showDebugInfo(state?) {
     debugCategory = allcats[0];
   var s = state && platform.getDebugInfo(debugCategory, state);
   if (typeof s === 'string') {
-    var hs = lastDebugInfo ? highlightDifferences(lastDebugInfo, s) : s;
+    // plain text: it can contain the program's own strings and symbol names
+    var hs = lastDebugInfo ? highlightDifferences(lastDebugInfo, s) : escapeHTML(s);
     meminfo.show();
     meminfomsg.html(hs);
     var catspan = $('<div class="mem_info_links">');

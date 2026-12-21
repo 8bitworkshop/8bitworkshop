@@ -263,5 +263,14 @@ describe('Complex Utility Functions', function () {
     const diff = highlightDifferences('hello world', 'hello there');
     assert.ok(diff.includes('hilite'));
   });
+
+  it('highlightDifferences should escape HTML', function () {
+    // debug info has the program's own strings in it (e.g. BASIC variables)
+    const img = 'A$ = "<img src onerror=pwn()>"\n';
+    for (const prev of [img, 'A$ = ""\n', '']) {
+      const diff = highlightDifferences(prev, img);
+      assert.ok(!diff.includes('<img') && diff.includes('&lt;img'), diff);
+    }
+  });
 });
 

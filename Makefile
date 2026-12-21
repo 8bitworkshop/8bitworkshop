@@ -69,6 +69,9 @@ getip:
 		ipconfig | grep IPv4; \
 	fi
 
+# address for the dev server; SERVE_BIND=0.0.0.0 to test from other devices
+SERVE_BIND ?= 127.0.0.1
+
 tsweb: submodules node_modules getip
 	npm run esbuild-clean
 	trap 'kill 0' EXIT; \
@@ -77,7 +80,7 @@ tsweb: submodules node_modules getip
 	make watchgrammars & \
 	npm run esbuild -- worker --watch & \
 	npm run esbuild -- ui --watch & \
-	python3 scripts/serveit.py 2>> /dev/null & \
+	python3 scripts/serveit.py --bind $(SERVE_BIND) 2>> /dev/null & \
 	wait
 
 astrolibre.b64.txt: astrolibre.rom

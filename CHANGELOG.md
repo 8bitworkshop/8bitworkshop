@@ -16,6 +16,10 @@ See [extension/CHANGELOG.md](extension/CHANGELOG.md).
 - The Firebase config is now built into the IDE instead of loaded at runtime from `https://8bitworkshop.com/config.js` (development builds ran production's copy), and the Firebase scripts from gstatic are pinned with Subresource Integrity hashes. `loadScript()` takes an optional `integrity` argument.
 - Alert dialogs (`alertError`, `alertInfo`) show plain text instead of HTML run through DOMPurify, which still allowed links, images and forms, so a crafted `?githubURL=` link could show a fake login form in an error. Confirms that name files or repositories (open, reset, delete and rename a file; push; remove a repository) escape the names the same way.
 - Pushing to GitHub works out locally which files changed (comparing git blob SHA-1s with the repository's tree) and asks before uploading anything. Before, it created the blobs, tree and commit on GitHub first, so cancelling left the data there, fetchable by SHA in public repositories. Only changed files are uploaded now, and cancelling a push during Publish no longer leaves the wait dialog up forever.
+- The debug info panel (registers, stack, BASIC variables) shows its text escaped. It was inserted as HTML, so a shared BASIC program could run JavaScript in the IDE through a string variable when paused.
+- The experimental tool server (`npm run server`) no longer runs compilers through a shell, where a crafted file name in a `/build` request could run any command. It listens only on 127.0.0.1 and refuses requests from web origins other than the local dev server (see `_8BITWS_SERVER_HOST` and `_8BITWS_ALLOWED_ORIGINS` in `server.ts`).
+- The embedded player's `recordVideo` command ignores `filename` (which downloads the GIF) when sent by another site; the GIF is still posted back.
+- The development web server (`make tsweb`) listens only on 127.0.0.1, since it serves the whole source tree. Use `make tsweb SERVE_BIND=0.0.0.0` to test from other devices.
 
 ### New platforms
 

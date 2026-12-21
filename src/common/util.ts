@@ -88,6 +88,7 @@ export function invertMap(m:{}):{} {
   return r;
 }
 
+/** Mark the words of `s2` that differ from `s1`. Takes plain text, returns HTML (escaped). */
 export function highlightDifferences(s1:string, s2:string):string {
   var split1 = s1.split(/(\S+\s+)/).filter(function(n) {return n});
   var split2 = s2.split(/(\S+\s+)/).filter(function(n) {return n});
@@ -101,15 +102,16 @@ export function highlightDifferences(s1:string, s2:string):string {
       while (i < s1.length && split1[i].indexOf("\n") < 0)
         i++;
     }
+    var html = escapeHTML(w2);
     if (w1 != w2) {
-      w2 = '<span class="hilite">' + w2 + '</span>';
+      html = '<span class="hilite">' + html + '</span>';
     }
-    result += w2;
+    result += html;
     i++;
     j++;
   }
   while (j < split2.length) {
-      result += split2[j++];
+      result += escapeHTML(split2[j++]);
   }
   return result;
 }
