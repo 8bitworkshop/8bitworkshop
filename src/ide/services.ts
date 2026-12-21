@@ -138,6 +138,42 @@ export function githubImportNeedsConfirm(ghurl: string, repos: { [path: string]:
   return !!urlparse && !repos[urlparse.repopath];
 }
 
+export interface GHFile {
+  path: string;
+  data: FileData;
+}
+
+export interface GHFileChange {
+  file: GHFile;
+  status: 'added' | 'modified';
+}
+
+/** The git object ID of a blob with this content: SHA-1 of "blob <size>\0<content>". */
+export async function gitBlobSHA(data: FileData): Promise<string> {
+  var bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+  var header = new TextEncoder().encode('blob ' + bytes.length + '\0');
+  var buf = new Uint8Array(header.length + bytes.length);
+  buf.set(header);
+  buf.set(bytes, header.length);
+  var digest = new Uint8Array(await crypto.subtle.digest('SHA-1', buf));
+  return Array.from(digest).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Files that are new or differ from the blobs in a (recursive) git tree listing. */
+export async function diffFilesAgainstTree(files: GHFile[], tree: { path: string, type: string, sha: string }[]): Promise<GHFileChange[]> {
+  var shas: { [path: string]: string } = {};
+  for (var entry of tree) {
+    if (entry.type == 'blob') shas[entry.path] = entry.sha;
+  }
+  var changes: GHFileChange[] = [];
+  for (var file of files) {
+    var old = shas[file.path];
+    if (!old) changes.push({ file, status: 'added' });
+    else if (old != await gitBlobSHA(file.data)) changes.push({ file, status: 'modified' });
+  }
+  return changes;
+}
+
 export class GithubService {
 
   githubCons;
@@ -427,53 +463,60 @@ export class GithubService {
       });
   }
 
-  commit(ghurl: string, message: string, files: { path: string, data: FileData }[]): Promise<GHSession> {
-    var sess: GHSession;
+  /**
+   * Find which `files` differ from the repository's HEAD, without uploading
+   * anything, so the user can confirm before any data reaches GitHub. (Blobs
+   * created and then abandoned stay fetchable by SHA in public repos.)
+   * Returns the session to pass to commit(), and the changed files.
+   */
+  async previewCommit(ghurl: string, files: GHFile[]): Promise<{ sess: GHSession, changes: GHFileChange[] }> {
+    var sess = await this.getGithubHEADTree(ghurl);
+    if (sess.subtreepath) {
+      throw Error("Sorry, right now you can only commit files to the root directory of a repository.");
+    }
+    // whole tree, so files in subdirectories (e.g. bin/) are compared too
+    var fulltree = await sess.repo.git.trees(sess.sha).fetch({ recursive: 1 });
+    // (if GitHub truncates a huge tree, unlisted files just show as "added")
+    var changes = await diffFilesAgainstTree(files, fulltree.tree);
+    return { sess, changes };
+  }
+
+  /** Commit `files` on top of the HEAD that previewCommit() saw; push() publishes it. */
+  async commit(sess: GHSession, message: string, files: GHFile[]): Promise<GHSession> {
     if (!message) { message = "updated from 8bitworkshop.com"; }
-    return this.getGithubHEADTree(ghurl).then((session) => {
-      sess = session;
-      if (sess.subtreepath) {
-        throw Error("Sorry, right now you can only commit files to the root directory of a repository.");
+    var blobs = await Promise.all(files.map((file) => {
+      if (typeof file.data === 'string') {
+        return sess.repo.git.blobs.create({
+          content: file.data,
+          encoding: 'utf-8'
+        });
+      } else {
+        return sess.repo.git.blobs.create({
+          content: btoa(byteArrayToString(file.data)),
+          encoding: 'base64'
+        });
       }
-      return Promise.all(files.map((file) => {
-        if (typeof file.data === 'string') {
-          return sess.repo.git.blobs.create({
-            content: file.data,
-            encoding: 'utf-8'
-          });
-        } else {
-          return sess.repo.git.blobs.create({
-            content: btoa(byteArrayToString(file.data)),
-            encoding: 'base64'
-          });
-        }
-      }));
-    }).then((blobs) => {
-      return sess.repo.git.trees.create({
-        tree: files.map((file, index) => {
-          return {
-            path: file.path,
-            mode: '100644',
-            type: 'blob',
-            sha: blobs[index]['sha']
-          };
-        }),
-        base_tree: sess.tree.sha
-      });
-    }).then((newtree) => {
-      return sess.repo.git.commits.create({
-        message: message,
-        tree: newtree.sha,
-        parents: [
-          sess.head.object.sha
-        ]
-      });
-    }).then((commit1) => {
-      return sess.repo.commits(commit1.sha).fetch();
-    }).then((commit) => {
-      sess.commit = commit;
-      return sess;
+    }));
+    var newtree = await sess.repo.git.trees.create({
+      tree: files.map((file, index) => {
+        return {
+          path: file.path,
+          mode: '100644',
+          type: 'blob',
+          sha: blobs[index]['sha']
+        };
+      }),
+      base_tree: sess.tree.sha
     });
+    var commit1 = await sess.repo.git.commits.create({
+      message: message,
+      tree: newtree.sha,
+      parents: [
+        sess.head.object.sha
+      ]
+    });
+    sess.commit = await sess.repo.commits(commit1.sha).fetch();
+    return sess;
   }
 
   push(sess: GHSession): Promise<GHSession> {

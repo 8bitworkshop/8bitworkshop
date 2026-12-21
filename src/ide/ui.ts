@@ -10,7 +10,7 @@ import { isAudioBlocked, isAudioMuted, onAudioMuteChange, onAudioStateChange, se
 import { installHDLHost } from "./hdlhost";
 import { StateRecorderImpl } from "../common/recorder";
 import {
-  arrayCompare, byteArrayToUTF8, bytesToFileData, decodeQueryString, getBasePlatform, getCookie, getFilenameForPath, getFilenamePrefix,
+  arrayCompare, byteArrayToUTF8, bytesToFileData, decodeQueryString, escapeHTML, getBasePlatform, getCookie, getFilenameForPath, getFilenamePrefix,
   getRootBasePlatform, getWithBinary, hex, highlightDifferences, isProbablyBinary, isProductionHost, loadScript, parseBool, stringToByteArray
 } from "../common/util";
 import { getEditorStyleForFilename, getSkeletonName, getPlatformToolHelpURL, getToolMeta, getToolVersionLabel, TOOL_META } from "../common/toolmeta";
@@ -556,7 +556,7 @@ async function loadProject(preset_id: string) {
     await loadMainWindow(preset_id);
     // don't alert if we selected "new file" unless there's a problem
     if (!qs.newfile) {
-      alertInfo("Could not find file \"" + preset_id + "\"<br><br>" +
+      alertInfo("Could not find file \"" + preset_id + "\"\n\n" +
         "Creating new " + (skel ? tool : "blank") + " file.");
     } else if (!skel && !tool) {
       alertError("No build tool for \"" + preset_id + "\" on this platform; project will not build.");
@@ -691,7 +691,7 @@ function handleFileUpload(files: FileList) {
       } else {
         qs.file = files[0].name;
         bootbox.confirm({
-          message: "Open '" + DOMPurify.sanitize(qs.file) + "' as main project file?",
+          message: "Open '" + escapeHTML(qs.file) + "' as main project file?",
           buttons: {
             confirm: { label: "Open As New Project" },
             cancel: { label: "Include/Link With Project Later" },
@@ -838,7 +838,7 @@ function _revertFile(e) {
         else alertError("Can only revert built-in examples.");
         return;
       }
-      bootbox.confirm("Reset '" + DOMPurify.sanitize(fn) + "' to default?", (ok) => {
+      bootbox.confirm("Reset '" + escapeHTML(fn) + "' to default?", (ok) => {
         if (ok) {
           if (isBinary) {
             wnd.setData(data as Uint8Array);
@@ -858,7 +858,7 @@ function _deleteFile(e) {
   var wnd = projectWindows.getActive();
   if (wnd && wnd.getPath) {
     var fn = projectWindows.getActiveID();
-    bootbox.confirm("Delete '" + DOMPurify.sanitize(fn) + "'?", (ok) => {
+    bootbox.confirm("Delete '" + escapeHTML(fn) + "'?", (ok) => {
       if (ok) {
         store.removeItem(fn).then(() => {
           // if we delete what is selected
@@ -882,7 +882,7 @@ function _renameFile(e) {
   if (wnd && wnd.getPath && current_project.getFile(wnd.getPath())) {
     var fn = projectWindows.getActiveID();
     bootbox.prompt({
-      title: "Rename '" + DOMPurify.sanitize(fn) + "' to?",
+      title: "Rename '" + escapeHTML(fn) + "' to?",
       value: fn,
       callback: (newfn) => {
         var data = current_project.getFile(wnd.getPath());
@@ -1209,7 +1209,7 @@ async function loadBIOSFromProject() {
         // A bad BIOS file must not lock us out of the IDE (and its file manager):
         // the platform keeps running with its built-in BIOS, so we warn and go on.
         console.log(e);
-        alertError(`Could not load BIOS file "${biospath}": ${e.message || e + ''}<br><br>` +
+        alertError(`Could not load BIOS file "${biospath}": ${e.message || e + ''}\n\n` +
           'The emulator will use its built-in BIOS. Delete or rename the file to fix this.');
       }
     } else {
@@ -1304,7 +1304,7 @@ function promptGoToAddress(): boolean {
       if (!result) return; // canceled or empty
       var addr = parseGoToTarget(result);
       if (isNaN(addr) || addr < 0) {
-        alertError("Can't find address or symbol: " + DOMPurify.sanitize(result));
+        alertError("Can't find address or symbol: " + result);
         return;
       }
       wnd.goToAddress(addr);

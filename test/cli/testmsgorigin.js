@@ -19,3 +19,12 @@ describe('isSameOriginMessage', function() {
     assert.ok(!util.isSameOriginMessage(undefined, self));
   });
 });
+
+// alerts show plain text, so URLs and filenames from imported repos can't inject HTML
+describe('plainTextToHTML', function() {
+  it('escapes HTML and keeps line breaks', function() {
+    assert.strictEqual(util.plainTextToHTML('<a href="x">hi</a> & bye\n\nok'),
+      '&lt;a href="x"&gt;hi&lt;/a&gt; &amp; bye<br><br>ok');
+    assert.strictEqual(util.plainTextToHTML(undefined), 'undefined');
+  });
+});

@@ -14,6 +14,8 @@ See [extension/CHANGELOG.md](extension/CHANGELOG.md).
 - Opening a `?githubURL=` link asks before importing a repository not already in the browser, instead of importing it and running its code at once (a repository already imported still asks before replacing local files, as before). Declining opens the IDE normally.
 - GitHub URLs and the `repo=` parameter are checked before use: owner and repository names must be letters, digits, `.`, `_` or `-`, and not `.` or `..`. Octokat pastes these names into API paths unescaped, so a link like `https://github.com/../user` sent requests, with the user's token, to other GitHub API endpoints.
 - The Firebase config is now built into the IDE instead of loaded at runtime from `https://8bitworkshop.com/config.js` (development builds ran production's copy), and the Firebase scripts from gstatic are pinned with Subresource Integrity hashes. `loadScript()` takes an optional `integrity` argument.
+- Alert dialogs (`alertError`, `alertInfo`) show plain text instead of HTML run through DOMPurify, which still allowed links, images and forms, so a crafted `?githubURL=` link could show a fake login form in an error. Confirms that name files or repositories (open, reset, delete and rename a file; push; remove a repository) escape the names the same way.
+- Pushing to GitHub works out locally which files changed (comparing git blob SHA-1s with the repository's tree) and asks before uploading anything. Before, it created the blobs, tree and commit on GitHub first, so cancelling left the data there, fetchable by SHA in public repositories. Only changed files are uploaded now, and cancelling a push during Publish no longer leaves the wait dialog up forever.
 
 ### New platforms
 

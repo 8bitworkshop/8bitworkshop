@@ -1,8 +1,7 @@
-import DOMPurify from "dompurify";
-import { getFilenameForPath, getFilenamePrefix, loadScript } from "../common/util";
+import { escapeHTML, getFilenameForPath, getFilenamePrefix, loadScript } from "../common/util";
 import { alertError, alertInfo, setWaitDialog, setWaitProgress } from "./dialogs";
 import { createNewPersistentStore } from "./project";
-import { GHSession, GithubService, getRepos, githubImportNeedsConfirm, loadGithubScopes, loadGithubToken, parseGithubURL } from "./services";
+import { GHFile, GHFileChange, GHSession, GithubService, getRepos, githubImportNeedsConfirm, loadGithubScopes, loadGithubToken, parseGithubURL } from "./services";
 import { getCurrentMainFilename, getCurrentOutput, getCurrentProject, getPlatformStore, gotoNewLocation, projectWindows, repo_id } from "./ui";
 
 declare var Octokat;
@@ -224,41 +223,31 @@ export function _pullProjectFromGithub(e) {
         });
 }
 
-function confirmCommit(sess): Promise<GHSession> {
-    return new Promise((resolve, reject) => {
-        var files = sess.commit.files;
-        console.log(files);
+/** Ask the user to confirm the files about to be pushed; resolves true to go ahead. */
+function confirmCommit(changes: GHFileChange[]): Promise<boolean> {
+    return new Promise((resolve) => {
+        setWaitDialog(false);
         // anything changed?
-        if (files.length == 0) {
-            setWaitDialog(false);
+        if (changes.length == 0) {
             alertInfo("No files changed.");
+            resolve(false);
             return;
         }
         // build commit confirm message
-        var msg = "";
-        for (var f of files) {
-            msg += DOMPurify.sanitize(f.filename) + ": " + f.status;
-            if (f.additions || f.deletions || f.changes) {
-                msg += " (" + f.additions + " additions, " + f.deletions + " deletions, " + f.changes + " changes)";
-            };
-            msg += "<br/>";
+        var msg = "Push these files to GitHub?<br/><br/>";
+        for (var c of changes) {
+            msg += escapeHTML(c.file.path) + ": " + c.status + "<br/>";
         }
-        // show dialog, continue when yes
-        bootbox.confirm(msg, (ok) => {
-            if (ok) {
-                resolve(sess);
-            } else {
-                setWaitDialog(false);
-            }
-        });
+        bootbox.confirm(msg, (ok) => resolve(!!ok));
     });
 }
 
-async function pushChangesToGithub(message: string, ghurl?: string) {
+/** Commit and push the project's files; returns the session, or null if failed or cancelled. */
+async function pushChangesToGithub(message: string, ghurl?: string): Promise<GHSession | null> {
     ghurl = ghurl || getBoundGithubURL();
-    if (!ghurl) return;
+    if (!ghurl) return null;
     // build file list for push
-    var files = [];
+    var files: GHFile[] = [];
     for (var path in getCurrentProject().filedata) {
         var newpath = getCurrentProject().stripLocalPath(path);
         var data = getCurrentProject().filedata[path];
@@ -269,33 +258,37 @@ async function pushChangesToGithub(message: string, ghurl?: string) {
     // include built ROM file in bin/[mainfile].rom
     if (getCurrentOutput() instanceof Uint8Array) {
         let binpath = "bin/" + getCurrentMainFilename() + ".rom";
-        files.push({ path: binpath, data: getCurrentOutput() });
+        files.push({ path: binpath, data: getCurrentOutput() as Uint8Array });
     }
     // push files
     setWaitDialog(true);
     var gh = await getGithubService();
-    return gh.login().then(() => {
+    try {
+        await gh.login();
+        setWaitProgress(0.25);
+        // see what changed and confirm before uploading anything
+        var { sess, changes } = await withPrivateRepoAccess(gh, () => gh.previewCommit(ghurl, files));
+        if (!await confirmCommit(changes)) return null;
+        setWaitDialog(true);
         setWaitProgress(0.5);
-        return withPrivateRepoAccess(gh, () => gh.commit(ghurl, message, files));
-    }).then((sess) => {
-        return confirmCommit(sess);
-    }).then((sess) => {
-        return gh.push(sess);
-    }).then((sess) => {
+        // upload only the changed files
+        sess = await gh.commit(sess, message, changes.map((c) => c.file));
+        await gh.push(sess);
         setWaitDialog(false);
         alertInfo("Pushed files to " + ghurl);
         return sess;
-    }).catch((e) => {
+    } catch (e) {
         setWaitDialog(false);
         console.log(e);
         alertError("Could not push GitHub repository: " + e);
-    });
+        return null;
+    }
 }
 
 export function _removeRepository() {
     var ghurl = getBoundGithubURL();
     if (!ghurl) return;
-    bootbox.prompt("<p>Are you sure you want to delete this repository (" + DOMPurify.sanitize(ghurl) + ") from browser storage?</p><p>All changes since last commit will be lost.</p><p>Type DELETE to proceed.<p>", (yes) => {
+    bootbox.prompt("<p>Are you sure you want to delete this repository (" + escapeHTML(ghurl) + ") from browser storage?</p><p>All changes since last commit will be lost.</p><p>Type DELETE to proceed.<p>", (yes) => {
         if (yes.trim().toUpperCase() == "DELETE") {
             removeRepository();
         }

@@ -42,3 +42,37 @@ describe('githubImportNeedsConfirm', function() {
     assert.ok(!services.githubImportNeedsConfirm('https://github.com/../x', {}));
   });
 });
+
+// pushes are diffed locally so nothing is uploaded before the user confirms;
+// these SHAs come from `git hash-object`
+describe('gitBlobSHA', function() {
+  it('matches git hash-object for text, UTF-8 and binary', async function() {
+    assert.strictEqual(await services.gitBlobSHA('hello world'), '95d09f2b10159347eece71399a7e2e907ea3df4f');
+    assert.strictEqual(await services.gitBlobSHA(''), 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391');
+    assert.strictEqual(await services.gitBlobSHA('café\n'), '572eb43fe8e34fb87d01c69e01151ff696022924');
+    assert.strictEqual(await services.gitBlobSHA(new Uint8Array([0, 1, 2, 255])), 'f971a5e28b6c4cb237ca3c7349e33bb600dbc907');
+  });
+});
+
+describe('diffFilesAgainstTree', function() {
+  var tree = [
+    { path: 'main.c', type: 'blob', sha: '95d09f2b10159347eece71399a7e2e907ea3df4f' },
+    { path: 'bin', type: 'tree', sha: 'aaaa' },
+    { path: 'bin/main.rom', type: 'blob', sha: 'f971a5e28b6c4cb237ca3c7349e33bb600dbc907' },
+  ];
+  it('skips unchanged files, including in subdirectories', async function() {
+    var changes = await services.diffFilesAgainstTree([
+      { path: 'main.c', data: 'hello world' },
+      { path: 'bin/main.rom', data: new Uint8Array([0, 1, 2, 255]) },
+    ], tree);
+    assert.deepStrictEqual(changes, []);
+  });
+  it('reports modified and added files', async function() {
+    var changes = await services.diffFilesAgainstTree([
+      { path: 'main.c', data: 'hello world!' },
+      { path: 'new.h', data: '' },
+      { path: 'bin', data: 'x' }, // a tree entry isn't a file
+    ], tree);
+    assert.deepStrictEqual(changes.map((c) => c.file.path + ':' + c.status), ['main.c:modified', 'new.h:added', 'bin:added']);
+  });
+});

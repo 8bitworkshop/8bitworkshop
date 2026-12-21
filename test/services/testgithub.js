@@ -156,7 +156,11 @@ describe('Github', function() {
         {path:'text.txt', data:'hello world'},
         {path:'data.bin', data:binfile}
       ];
-      gh.commit('https://github.com/pzpinfo/testrepo3', 'test commit', files).then( (sess) => {
+      // the repo already has these files, so nothing should change
+      gh.previewCommit('https://github.com/pzpinfo/testrepo3', files).then( (preview) => {
+        assert.equal(0, preview.changes.length);
+        return gh.commit(preview.sess, 'test commit', files);
+      }).then( (sess) => {
         return gh.push(sess);
       }).then( (sess) => {
         console.log(sess.commit);
@@ -172,7 +176,7 @@ describe('Github', function() {
       var files = [
         {path:'text.txt', data:'hello world'}
       ];
-      gh.commit('https://github.com/brovador/NESnake/tree/master/src', 'test commit', files)
+      gh.previewCommit('https://github.com/brovador/NESnake/tree/master/src', files)
       .catch( (e) => {
         console.log(e);
         assert.equal(e.message, 'Sorry, right now you can only commit files to the root directory of a repository.');

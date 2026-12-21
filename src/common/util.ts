@@ -771,6 +771,11 @@ export function escapeHTML(s: string): string {
   return s.replace(/[&]/g, '&amp;').replace(/[<]/g, '&lt;').replace(/[>]/g, '&gt;');
 }
 
+/** Show plain text (e.g. a message with URLs or filenames in it) as HTML: escaped, newlines as <br>. */
+export function plainTextToHTML(s: string): string {
+  return escapeHTML(s + '').replace(/\n/g, '<br>');
+}
+
 // lame factorization for displaying bitmaps
 // returns a > b such that a * b == x (or higher), a >= mina, b >= minb
 export function findIntegerFactors(x: number, mina: number, minb: number, aspect: number) : {a: number, b: number} {
