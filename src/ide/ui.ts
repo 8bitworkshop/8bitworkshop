@@ -1000,7 +1000,7 @@ function updatePresetFilterMenu(filters: PresetFilter[], selected: string) {
     .attr('title', filtering ? 'Filter Projects (Filtering by ' + getPresetFilterLabel(filters, selected) + ')' : 'Filter Projects');
   const ul = $("#presetFilterList").empty();
   for (const filter of filters) {
-    const link = $('<a class="dropdown-item" href="javascript:void(0)">')
+    const link = $('<a class="dropdown-item" href="#">')
       .text(filter.label)
       .attr('data-preset-filter', filter.key)
       .on('click', (e) => {
@@ -2916,8 +2916,33 @@ function startUIWhenVisible() {
   observer.observe($("#emulator")[0]); //window.document.body);
 }
 
+/**
+ * Handlers for index.html's static elements. They're here because a Content
+ * Security Policy would block inline scripts and onclick attributes.
+ */
+function setupPageHandlers() {
+  // Menu links use href="#" (so they can have keyboard focus). Don't follow
+  // it, since the URL's hash selects a window. Listen in the capture phase, as
+  // the submenu handler below stops clicks from bubbling up to the document.
+  document.addEventListener('click', (e) => {
+    if (e.target instanceof Element && e.target.closest('a[href="#"]')) e.preventDefault();
+  }, true);
+  // submenus open on click + hover
+  $(".dropdown-submenu").click(function(event) {
+    if (!$(event.target).hasClass('dropdown-item')) {
+      event.stopPropagation();
+    }
+    $(this).parent().siblings().removeClass('open');
+    $(this).parent().toggleClass('open');
+  });
+  $("#site_logo").click(() => { window.open('https://8bitworkshop.com/', '_8bitws'); });
+  $("#mem_info_close").click(() => { $('.mem_info').hide(); });
+  $("#error_alert_close").click(() => { $('.alert').hide(); });
+}
+
 /// start UI if in browser (not node)
 if (typeof process === 'undefined') {
+  setupPageHandlers();
   // if embedded, do not start UI until we scroll past it
   if (isEmbed && typeof IntersectionObserver === 'function') {
     startUIWhenVisible();

@@ -63,9 +63,6 @@ make
 `make` initializes git submodules, installs npm dependencies, builds the
 TypeScript and lezer grammars, and runs esbuild.
 
-To use GitHub integration locally, download the Firebase config file,
-e.g. https://8bitworkshop.com/v[version]/config.js
-
 ### Develop with VSCode
 
 To fix TypeScript errors in VSCode:

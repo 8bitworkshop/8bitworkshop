@@ -7,16 +7,11 @@ import { getCurrentMainFilename, getCurrentOutput, getCurrentProject, getPlatfor
 declare var Octokat;
 declare var firebase;
 
-// Firebase scripts with their Subresource Integrity hashes, so a compromised
-// CDN can't run other code in our page (which holds the GitHub token).
-// To upgrade, change the version and recompute each hash:
-//   curl -s URL | openssl dgst -sha384 -binary | openssl base64 -A
-const FIREBASE_SCRIPTS: [string, string][] = [
-    ['https://www.gstatic.com/firebasejs/8.8.1/firebase-app.js',
-        'sha384-BvXT2V3YMqyl/jlViBLX/8O4XRdJWyQS0RXKDIAdACKkNOiqIWGknsIxhjzC92JY'],
-    ['https://www.gstatic.com/firebasejs/8.8.1/firebase-auth.js',
-        'sha384-p62xBRve8PdqGDGASZtZMuHgPsyPcT5VsFwgmz2p4zaFdEtt5ZzNqxK+CLzQS7xP'],
-];
+// Firebase 8.8.1, unmodified copies of
+// https://www.gstatic.com/firebasejs/8.8.1/firebase-{app,auth}.js
+// Served by us so a CDN can't run other code in our page (which holds the
+// GitHub token), and a Content Security Policy needn't allow gstatic.com.
+const FIREBASE_SCRIPTS = ['lib/firebase-app.js', 'lib/firebase-auth.js'];
 
 // Firebase web config (public identifiers, not secrets). This used to be
 // loaded at runtime from https://8bitworkshop.com/config.js, which ran
@@ -35,9 +30,8 @@ var githubService: Promise<GithubService>;
 async function loadGithubService(): Promise<GithubService> {
     // load github API client
     await loadScript('lib/octokat.js');
-    // load firebase (pinned by SRI hash, see FIREBASE_SCRIPTS)
-    for (var [url, integrity] of FIREBASE_SCRIPTS) {
-        await loadScript(url, integrity);
+    for (var url of FIREBASE_SCRIPTS) {
+        await loadScript(url);
     }
     if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
     // no token yet: the user signs in when an operation needs it
