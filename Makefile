@@ -80,7 +80,7 @@ tsweb: submodules node_modules getip
 	make watchgrammars & \
 	npm run esbuild -- worker --watch & \
 	npm run esbuild -- ui --watch & \
-	python3 scripts/serveit.py --bind $(SERVE_BIND) 2>> /dev/null & \
+	python3 scripts/serveit.py --bind $(SERVE_BIND) $(SERVE_ARGS) 2>> /dev/null & \
 	wait
 
 astrolibre.b64.txt: astrolibre.rom

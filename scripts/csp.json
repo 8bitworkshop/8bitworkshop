@@ -1,0 +1,27 @@
+{
+  "index.html": [
+    "default-src 'self'",
+    "script-src 'self' blob: 'unsafe-eval' https://apis.google.com/js/ https://apis.google.com/_/scs/abc-static/",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "media-src 'self' data: blob:",
+    "connect-src 'self' data: blob: https://api.github.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com",
+    "frame-src https://bitworkshop-b7a2a.firebaseapp.com",
+    "worker-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'"
+  ],
+  "player.html": [
+    "default-src 'self'",
+    "script-src 'self' blob: 'unsafe-eval'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "media-src 'self' data: blob:",
+    "connect-src 'self' data: blob:",
+    "worker-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'"
+  ]
+}
