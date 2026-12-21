@@ -2,10 +2,34 @@ import DOMPurify from "dompurify";
 import { getFilenameForPath, getFilenamePrefix, loadScript } from "../common/util";
 import { alertError, alertInfo, setWaitDialog, setWaitProgress } from "./dialogs";
 import { createNewPersistentStore } from "./project";
-import { GHSession, GithubService, getRepos, loadGithubScopes, loadGithubToken, parseGithubURL } from "./services";
+import { GHSession, GithubService, getRepos, githubImportNeedsConfirm, loadGithubScopes, loadGithubToken, parseGithubURL } from "./services";
 import { getCurrentMainFilename, getCurrentOutput, getCurrentProject, getPlatformStore, gotoNewLocation, projectWindows, repo_id } from "./ui";
 
 declare var Octokat;
+declare var firebase;
+
+// Firebase scripts with their Subresource Integrity hashes, so a compromised
+// CDN can't run other code in our origin (which holds the GitHub token).
+// To upgrade, change the version and recompute each hash:
+//   curl -s URL | openssl dgst -sha384 -binary | openssl base64 -A
+const FIREBASE_SCRIPTS: [string, string][] = [
+    ['https://www.gstatic.com/firebasejs/8.8.1/firebase-app.js',
+        'sha384-BvXT2V3YMqyl/jlViBLX/8O4XRdJWyQS0RXKDIAdACKkNOiqIWGknsIxhjzC92JY'],
+    ['https://www.gstatic.com/firebasejs/8.8.1/firebase-auth.js',
+        'sha384-p62xBRve8PdqGDGASZtZMuHgPsyPcT5VsFwgmz2p4zaFdEtt5ZzNqxK+CLzQS7xP'],
+];
+
+// Firebase web config (public identifiers, not secrets). This used to be
+// loaded at runtime from https://8bitworkshop.com/config.js, which ran
+// unpinned remote code, and ran production's script even on dev builds.
+const FIREBASE_CONFIG = {
+    apiKey: "AIzaSyAGUDD7a67Q06lfl4R5n3va5TPwYM8kaS8",
+    authDomain: "bitworkshop-b7a2a.firebaseapp.com",
+    databaseURL: "https://bitworkshop-b7a2a.firebaseio.com",
+    projectId: "bitworkshop-b7a2a",
+    storageBucket: "bitworkshop-b7a2a.appspot.com",
+    messagingSenderId: "867564614307"
+};
 
 var githubService: GithubService;
 
@@ -13,10 +37,11 @@ export async function getGithubService() {
     if (!githubService) {
         // load github API client
         await loadScript('lib/octokat.js');
-        // load firebase
-        await loadScript('https://www.gstatic.com/firebasejs/8.8.1/firebase-app.js');
-        await loadScript('https://www.gstatic.com/firebasejs/8.8.1/firebase-auth.js');
-        await loadScript('https://8bitworkshop.com/config.js');
+        // load firebase (pinned by SRI hash, see FIREBASE_SCRIPTS)
+        for (var [url, integrity] of FIREBASE_SCRIPTS) {
+            await loadScript(url, integrity);
+        }
+        if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
         // get saved github API key
         var ghkey = loadGithubToken();
         githubService = new GithubService(Octokat, ghkey, loadGithubScopes(), getPlatformStore(), getCurrentProject());
@@ -27,11 +52,21 @@ export async function getGithubService() {
 
 export function getBoundGithubURL(): string {
     var toks = (repo_id || '').split('/');
-    if (toks.length != 2) {
+    // repo_id comes from the query string, so validate it like any GitHub URL
+    var ghurl = 'https://github.com/' + toks[0] + '/' + toks[1];
+    if (toks.length != 2 || !parseGithubURL(ghurl)) {
         alertError("You are not in a GitHub repository. Choose one from the pulldown, or Import or Publish one.");
         return null;
     }
-    return 'https://github.com/' + toks[0] + '/' + toks[1];
+    return ghurl;
+}
+
+/** Ask before a ?githubURL= link imports a repository; true to go ahead. */
+export function confirmGithubImport(githuburl: string): boolean {
+    if (!githubImportNeedsConfirm(githuburl, getRepos())) return true;
+    var repopath = parseGithubURL(githuburl).repopath;
+    // native confirm() shows plain text, so the URL can't inject HTML
+    return confirm(`Import the GitHub repository '${repopath}'? Its files will be saved in your browser, and its code will be built and run in the IDE. Only import repositories you trust.`);
 }
 
 // GITHUB stuff (TODO: move)

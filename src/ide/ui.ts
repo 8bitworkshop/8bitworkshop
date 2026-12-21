@@ -28,7 +28,7 @@ import { CodeProject, createNewPersistentStore, LocalForageFilesystem, OverlayFi
 import { getRepos, parseGithubURL } from "./services";
 import { getPresetFilters, getPresetFilterLabel, resolvePresetFilter, PresetFilter, PRESET_FILTER_ALL, PRESET_FILTER_LOCAL_FILES, PRESET_FILTER_REPOSITORIES } from "./presetfilter";
 import { _downloadAllFilesZipFile, _downloadCassetteFile, _downloadProjectZipFile, _downloadROMImage, _downloadSourceFile, _downloadSymFile, _getCassetteFunction, _recordVideo, _shareEmbedLink } from "./shareexport";
-import { _importProjectFromGithub, _loginToGithub, _logoutOfGithub, _publishProjectToGithub, _pullProjectFromGithub, _pushProjectToGithub, _removeRepository, importProjectFromGithub } from "./sync";
+import { _importProjectFromGithub, _loginToGithub, _logoutOfGithub, _publishProjectToGithub, _pullProjectFromGithub, _pushProjectToGithub, _removeRepository, confirmGithubImport, importProjectFromGithub } from "./sync";
 import { Toolbar } from "./toolbar";
 import { Shortcut, initShortcutBar, setGlobalShortcutsFn, setViewShortcutsFn, setBarVisible, refreshShortcutBar } from "./shortcutbar";
 import { openSearchDialog } from "./search/searchview";
@@ -2761,8 +2761,13 @@ export async function startUI() {
   showAppVersion();
   // import from github?
   if (qs.githubURL) {
-    importProjectFromGithub(qs.githubURL, true);
-    return;
+    if (confirmGithubImport(qs.githubURL)) {
+      importProjectFromGithub(qs.githubURL, true);
+      return;
+    }
+    // declined: start normally, without the link's file (it's in the repo)
+    delete qs.githubURL;
+    delete qs.file;
   }
   // repo= given, but not imported yet? offer to import it from github
   // (repo can be "user/repo" or "user/repo/tree/branch/...")

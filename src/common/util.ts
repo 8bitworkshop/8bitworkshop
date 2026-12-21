@@ -578,13 +578,19 @@ export function byteToASCII(b: number) : string {
     return String.fromCharCode(b);
 }
 
-export type ScriptLoader = (scriptfn:string) => Promise<unknown>;
+export type ScriptLoader = (scriptfn:string, integrity?:string) => Promise<unknown>;
 
-function loadScriptTag(scriptfn:string) : Promise<Event> {
+function loadScriptTag(scriptfn:string, integrity?:string) : Promise<Event> {
   return new Promise( (resolve, reject) => {
     var script = document.createElement('script');
     script.onload = resolve;
     script.onerror = reject;
+    if (integrity) {
+      // Subresource Integrity: the browser refuses the script if its hash
+      // differs. Cross-origin SRI needs a CORS fetch, hence crossOrigin.
+      script.integrity = integrity;
+      script.crossOrigin = 'anonymous';
+    }
     script.src = scriptfn;
     document.getElementsByTagName('head')[0].appendChild(script);
   });
@@ -592,9 +598,12 @@ function loadScriptTag(scriptfn:string) : Promise<Event> {
 
 let scriptLoader : ScriptLoader = loadScriptTag;
 
-/** Load a script into the global scope. Headless hosts replace the loader (see setScriptLoader). */
-export function loadScript(scriptfn:string) : Promise<unknown> {
-  return scriptLoader(scriptfn);
+/**
+ * Load a script into the global scope. Headless hosts replace the loader (see setScriptLoader).
+ * Pass an SRI `integrity` hash ("sha384-...") for scripts from other servers.
+ */
+export function loadScript(scriptfn:string, integrity?:string) : Promise<unknown> {
+  return scriptLoader(scriptfn, integrity);
 }
 
 /** Replace how loadScript() loads scripts; returns the previous loader. */

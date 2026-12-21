@@ -108,13 +108,34 @@ export function isNotFoundError(e: any): boolean {
   return /\bStatus: 404\b/.test(String(e && e.message));
 }
 
+/**
+ * True if `name` is a safe GitHub owner or repository name. Octokat pastes
+ * these into API paths unescaped, so "..", "?" or "#" would redirect requests
+ * (carrying the user's token) to other API endpoints.
+ */
+export function isValidGithubName(name: string): boolean {
+  return /^[A-Za-z0-9_.-]+$/.test(name || '') && name != '.' && name != '..';
+}
+
 export function parseGithubURL(ghurl: string) {
-  var toks = ghurl.split('/', 8);
+  var toks = (ghurl || '').split('/', 8);
   if (toks.length < 5) return null;
-  if (toks[0] != 'https:') return null;
+  if (toks[0] != 'https:' || toks[1] != '') return null;
   if (toks[2] != 'github.com') return null;
+  if (!isValidGithubName(toks[3]) || !isValidGithubName(toks[4])) return null;
   if (toks[5] && toks[5] != 'tree') return null;
   return { user: toks[3], repo: toks[4], repopath: toks[3] + '/' + toks[4], branch: toks[6], subtreepath: toks[7] };
+}
+
+/**
+ * True if opening `ghurl` (from a ?githubURL= link) should ask the user before
+ * importing: a link alone shouldn't load someone else's code into the IDE.
+ * Not for invalid URLs (the import reports those) or repos already imported
+ * (the import asks before replacing their local files).
+ */
+export function githubImportNeedsConfirm(ghurl: string, repos: { [path: string]: GHRepoMetadata }): boolean {
+  var urlparse = parseGithubURL(ghurl);
+  return !!urlparse && !repos[urlparse.repopath];
 }
 
 export class GithubService {
