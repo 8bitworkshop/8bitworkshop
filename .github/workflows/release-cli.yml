@@ -8,8 +8,6 @@
 #
 # Upload comes before publish, or a published version would point at 404s.
 # The packs are built once per tag (their hashes change with every build).
-# TODO: pin softprops/action-gh-release and download-artifact to commit SHAs
-# like node.js.yml does.
 # Needs the `npm` environment with secret NPM_TOKEN, and its required reviewers.
 name: Release 8bws CLI
 
@@ -17,11 +15,13 @@ on:
   push:
     tags: ['cli-v*']
 
+# jobs that need more ask for it
+permissions:
+  contents: read
+
 jobs:
   package:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -50,28 +50,50 @@ jobs:
     - run: npm run npm-package --prefix extension
     - name: Pack the tarball
       run: npm pack --pack-destination "$RUNNER_TEMP/npm" ./extension/out/npm
-    - name: Upload packs to the GitHub Release
-      uses: softprops/action-gh-release@v2
+    # paths in the artifact are relative to extension/, their common parent
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
-        files: |
+        name: packs
+        path: |
           extension/out/assets/*.tar.br
           extension/out/assets.json
           extension/THIRD-PARTY-NOTICES.md
+        if-no-files-found: error
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         name: npm-package
         path: ${{ runner.temp }}/npm/*.tgz
         if-no-files-found: error
 
+  # Separate from 'package' so npm install scripts never run with write access.
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        name: packs
+        path: extension
+    - name: Upload packs to the GitHub Release
+      uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+      with:
+        fail_on_unmatched_files: true
+        files: |
+          extension/out/assets/*.tar.br
+          extension/out/assets.json
+          extension/THIRD-PARTY-NOTICES.md
+
   # Install the tarball as a user would, with only the Release to fetch packs from.
   smoke-test:
-    needs: package
+    needs: [package, release]
     runs-on: ubuntu-latest
     steps:
     - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
       with:
         node-version: 20.x
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
         name: npm-package
         path: pkg
@@ -101,7 +123,7 @@ jobs:
       with:
         node-version: 24.x
         registry-url: https://registry.npmjs.org
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
         name: npm-package
         path: pkg
