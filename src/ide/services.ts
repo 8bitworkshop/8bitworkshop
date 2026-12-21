@@ -63,10 +63,49 @@ export function loadGithubToken(storage: Storage = localStorage, doc: CookieJar 
   return storage.getItem(GITHUB_TOKEN_KEY) || null;
 }
 
-/** Save the GitHub token, or forget it if `token` is null. */
-export function saveGithubToken(token: string | null, storage: Storage = localStorage) {
-  if (token) storage.setItem(GITHUB_TOKEN_KEY, token);
-  else storage.removeItem(GITHUB_TOKEN_KEY);
+// Scopes the saved token was actually granted (comma-separated, as in
+// GitHub's X-OAuth-Scopes header). GitHub may grant more or less than we ask.
+const GITHUB_SCOPES_KEY = '__github_scopes';
+
+/** OAuth scopes we request: public repos only, or private repos too. */
+export type GithubScope = 'public_repo' | 'repo';
+
+/** Save the GitHub token and its granted scopes, or forget both if `token` is null. */
+export function saveGithubToken(token: string | null, scopes?: string, storage: Storage = localStorage) {
+  if (token) {
+    storage.setItem(GITHUB_TOKEN_KEY, token);
+    storage.setItem(GITHUB_SCOPES_KEY, scopes || '');
+  } else {
+    storage.removeItem(GITHUB_TOKEN_KEY);
+    storage.removeItem(GITHUB_SCOPES_KEY);
+  }
+}
+
+/**
+ * Scopes of the saved token. A token saved before scopes were recorded
+ * (e.g. moved from the old cookie) was requested with 'repo', so assume that.
+ */
+export function loadGithubScopes(storage: Storage = localStorage): string | null {
+  if (!storage.getItem(GITHUB_TOKEN_KEY)) return null;
+  var scopes = storage.getItem(GITHUB_SCOPES_KEY);
+  return scopes != null ? scopes : 'repo';
+}
+
+/** True if a token with `granted` scopes can do what `needed` allows. */
+export function scopesCover(granted: string | null, needed: GithubScope): boolean {
+  if (granted == null) return false;
+  var list = granted.split(',').map((s) => s.trim());
+  // 'repo' is a superset of 'public_repo'
+  return list.includes('repo') || list.includes(needed);
+}
+
+/**
+ * True if an Octokat error is a 404. GitHub answers 404 (not 403) for a
+ * private repo the token can't see, so this may mean "needs 'repo' scope".
+ * Octokat errors carry no status field, only "... Status: 404" in the message.
+ */
+export function isNotFoundError(e: any): boolean {
+  return /\bStatus: 404\b/.test(String(e && e.message));
 }
 
 export function parseGithubURL(ghurl: string) {
@@ -82,13 +121,15 @@ export class GithubService {
 
   githubCons;
   githubToken;
+  githubScopes: string | null;	// scopes granted to githubToken
   github;
   store;
   project: CodeProject;
 
-  constructor(githubCons: () => any, githubToken: string, store, project: CodeProject) {
+  constructor(githubCons: () => any, githubToken: string, githubScopes: string | null, store, project: CodeProject) {
     this.githubCons = githubCons;
     this.githubToken = githubToken;
+    this.githubScopes = githubScopes;
     this.store = store;
     this.project = project;
     this.recreateGithub();
@@ -98,23 +139,58 @@ export class GithubService {
     this.github = new this.githubCons({ token: this.githubToken });
   }
 
-  login(): Promise<void> {
-    // already logged in? return immediately
-    if (this.githubToken && this.githubToken.length) {
-      return new Promise<void>((yes, no) => {
-        yes();
-      });
-    }
+  /** True if we have a token that can do what `scope` allows. */
+  hasScope(scope: GithubScope): boolean {
+    return !!(this.githubToken && this.githubToken.length) && scopesCover(this.githubScopes, scope);
+  }
+
+  /**
+   * Sign in, asking only for `scope`. Public repos need just 'public_repo';
+   * ask for 'repo' (all private repos, read/write) only when it's needed.
+   * If the saved token already covers `scope`, returns immediately.
+   */
+  async login(scope: GithubScope = 'public_repo'): Promise<void> {
+    if (this.hasScope(scope)) return;
     // login via popup
     var provider = new firebase.auth.GithubAuthProvider();
-    provider.addScope('repo');
-    return firebase.auth().signInWithPopup(provider).then((result) => {
-      this.githubToken = result.credential.accessToken;
-      var user = result.user;
-      this.recreateGithub();
-      saveGithubToken(this.githubToken);
-      console.log("Stored GitHub OAUTH key");
-    });
+    provider.addScope(scope);
+    var result = await firebase.auth().signInWithPopup(provider);
+    this.githubToken = result.credential.accessToken;
+    // GitHub may grant a different set than requested (a returning user keeps
+    // earlier grants; a user can also decline some), so ask what we got
+    this.githubScopes = await this.fetchGrantedScopes(scope);
+    this.recreateGithub();
+    saveGithubToken(this.githubToken, this.githubScopes);
+    console.log("Stored GitHub OAUTH key, scopes: " + this.githubScopes);
+  }
+
+  /**
+   * Run a GitHub operation; if it 404s and our token can't see private repos,
+   * the repo may be private, so if `askUser()` agrees, sign in with 'repo'
+   * scope and retry once. (We sign in with only 'public_repo' by default.)
+   */
+  async withPrivateRepoAccess<T>(op: () => Promise<T>, askUser: () => boolean): Promise<T> {
+    try {
+      return await op();
+    } catch (e) {
+      if (!isNotFoundError(e) || this.hasScope('repo') || !askUser()) throw e;
+      await this.login('repo');
+      return await op();
+    }
+  }
+
+  /** Scopes of the current token, from the X-OAuth-Scopes response header. */
+  async fetchGrantedScopes(requested: GithubScope): Promise<string> {
+    try {
+      var resp = await fetch('https://api.github.com/user', {
+        headers: { Authorization: 'token ' + this.githubToken }
+      });
+      var scopes = resp.headers.get('X-OAuth-Scopes');
+      if (scopes != null) return scopes;
+    } catch (e) {
+      console.log("could not fetch GitHub token scopes: " + e);
+    }
+    return requested; // best guess
   }
 
   logout(): Promise<void> {
@@ -128,6 +204,7 @@ export class GithubService {
     return firebase.auth().signOut().then(() => {
       saveGithubToken(null);
       this.githubToken = null;
+      this.githubScopes = null;
       this.recreateGithub();
     });
   }
@@ -303,6 +380,7 @@ export class GithubService {
     });
   }
 
+  // caller must login(isprivate ? 'repo' : 'public_repo') first
   publish(reponame: string, desc: string, license: string, isprivate: boolean): Promise<GHSession> {
     var repo;
     var platform_id = this.project.platform_id;
@@ -382,12 +460,6 @@ export class GithubService {
       sha: sess.commit.sha
     }).then((update) => {
       return sess;
-    });
-  }
-
-  deleteRepository(ghurl: string) {
-    return this.getGithubSession(ghurl).then((session) => {
-      return session.repo.remove();
     });
   }
 

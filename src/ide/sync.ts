@@ -2,7 +2,7 @@ import DOMPurify from "dompurify";
 import { getFilenameForPath, getFilenamePrefix, loadScript } from "../common/util";
 import { alertError, alertInfo, setWaitDialog, setWaitProgress } from "./dialogs";
 import { createNewPersistentStore } from "./project";
-import { GHSession, GithubService, getRepos, loadGithubToken, parseGithubURL } from "./services";
+import { GHSession, GithubService, getRepos, loadGithubScopes, loadGithubToken, parseGithubURL } from "./services";
 import { getCurrentMainFilename, getCurrentOutput, getCurrentProject, getPlatformStore, gotoNewLocation, projectWindows, repo_id } from "./ui";
 
 declare var Octokat;
@@ -19,7 +19,7 @@ export async function getGithubService() {
         await loadScript('https://8bitworkshop.com/config.js');
         // get saved github API key
         var ghkey = loadGithubToken();
-        githubService = new GithubService(Octokat, ghkey, getPlatformStore(), getCurrentProject());
+        githubService = new GithubService(Octokat, ghkey, loadGithubScopes(), getPlatformStore(), getCurrentProject());
         console.log("loaded github service");
     }
     return githubService;
@@ -35,6 +35,19 @@ export function getBoundGithubURL(): string {
 }
 
 // GITHUB stuff (TODO: move)
+
+/**
+ * Run a GitHub operation, offering to sign in with private-repo access if it
+ * 404s (see GithubService.withPrivateRepoAccess).
+ */
+function withPrivateRepoAccess<T>(gh: GithubService, op: () => Promise<T>): Promise<T> {
+    return gh.withPrivateRepoAccess(op, () => {
+        setWaitDialog(false);
+        var ok = confirm("The repository was not found. If it is private, sign in to GitHub again and allow access to private repositories?");
+        if (ok) setWaitDialog(true);
+        return ok;
+    });
+}
 
 
 export async function importProjectFromGithub(githuburl: string, replaceURL: boolean) {
@@ -55,10 +68,10 @@ export async function importProjectFromGithub(githuburl: string, replaceURL: boo
     // import into new store
     setWaitProgress(0.25);
     var gh = await getGithubService();
-    return gh.import(githuburl).then((sess1: GHSession) => {
+    return withPrivateRepoAccess(gh, () => gh.import(githuburl)).then((sess1: GHSession) => {
         sess = sess1;
         setWaitProgress(0.75);
-        return gh.pull(githuburl, newstore);
+        return withPrivateRepoAccess(gh, () => gh.pull(githuburl, newstore));
     }).then((sess2: GHSession) => {
         // TODO: only first session has mainPath?
         // reload repo
@@ -124,7 +137,8 @@ export function _publishProjectToGithub(e) {
         modal.modal('hide');
         setWaitDialog(true);
         var gh = await getGithubService();
-        gh.login().then(() => {
+        // private repos need 'repo' scope; public ones only 'public_repo'
+        gh.login(priv ? 'repo' : 'public_repo').then(() => {
             setWaitProgress(0.25);
             return gh.publish(name, desc, license, priv);
         }).then((_sess) => {
@@ -164,9 +178,12 @@ export function _pullProjectFromGithub(e) {
             if (ok) {
                 setWaitDialog(true);
                 var gh = await getGithubService();
-                gh.pull(ghurl).then((sess: GHSession) => {
+                withPrivateRepoAccess(gh, () => gh.pull(ghurl)).then((sess: GHSession) => {
                     setWaitDialog(false);
                     projectWindows.updateAllOpenWindows(getPlatformStore());
+                }).catch((e) => {
+                    console.log(e);
+                    alertError("Could not pull from " + ghurl + ". " + e);
                 });
             }
         });
@@ -224,7 +241,7 @@ async function pushChangesToGithub(message: string, ghurl?: string) {
     var gh = await getGithubService();
     return gh.login().then(() => {
         setWaitProgress(0.5);
-        return gh.commit(ghurl, message, files);
+        return withPrivateRepoAccess(gh, () => gh.commit(ghurl, message, files));
     }).then((sess) => {
         return confirmCommit(sess);
     }).then((sess) => {

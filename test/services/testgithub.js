@@ -21,7 +21,8 @@ function newGH(store, platform_id) {
   var project = new prj.CodeProject({}, pid, null, fs);
   project.mainPath = 'local/main.asm';
   project.updateFileInStore(project.mainPath, '\torg $0 ; test\n');
-  return new serv.GithubService(Octokat, process.env.TEST8BIT_GITHUB_TOKEN, store, project);
+  // a personal access token; assume it has 'repo' scope
+  return new serv.GithubService(Octokat, process.env.TEST8BIT_GITHUB_TOKEN, 'repo', store, project);
 }
 
 function createNewPersistentStore(platform_id, callback) {
@@ -137,7 +138,8 @@ describe('Github', function() {
       // should fail
       gh.publish(reponame, "new description", "mit", false).then( (sess) => {
         //assert.ok(serv.getRepos()[sess.repopath]);
-        return gh.deleteRepository(sess.url);
+        // clean up (the IDE itself never deletes repositories)
+        return gh.getGithubSession(sess.url).then((s) => s.repo.remove());
       }).then( () => {
         done();
       });
