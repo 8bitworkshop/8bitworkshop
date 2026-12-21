@@ -6,7 +6,7 @@ import { VirtualList } from "../common/vlist";
 import { WaveformMeta, WaveformProvider, WaveformScope } from "../common/waveform";
 import { WaveformCore } from "../common/waveformcore";
 import Split = require("split.js");
-import DOMPurify from "dompurify";
+import { escapeHTML } from "../common/util";
 
 // The IDE's waveform view: jQuery DOM and a toolbar over WaveformCore.
 export class WaveformView extends WaveformCore {
@@ -153,7 +153,7 @@ export class WaveformView extends WaveformCore {
       bootbox.prompt({
         value: oldValue+"",
         inputType: "number",
-        title: `Enter new value for "${DOMPurify.sanitize(meta.label)}" (${min} to ${max}):`,
+        title: `Enter new value for "${escapeHTML(meta.label)}" (${min} to ${max}):`,
         callback: (result) => resolve(result != null ? parseInt(result) : null),
       });
     });
