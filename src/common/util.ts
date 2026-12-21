@@ -845,6 +845,16 @@ export function lastAtOrBefore(sorted: number[], x: number): number | null {
   return best;
 }
 
+/**
+ * True if a postMessage from `origin` may be trusted as coming from our own
+ * site (`selfOrigin`, i.e. window.location.origin). Opaque origins ("null",
+ * from sandboxed iframes, data: URLs, file://) never match, since any page
+ * can produce one.
+ */
+export function isSameOriginMessage(origin: string, selfOrigin: string) : boolean {
+  return !!origin && origin !== 'null' && origin === selfOrigin;
+}
+
 export function getCookie(name: string) : string {
   var nameEQ = name + "=";
   var ca = document.cookie.split(';');

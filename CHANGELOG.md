@@ -6,6 +6,10 @@
 
 See [extension/CHANGELOG.md](extension/CHANGELOG.md).
 
+### Security
+
+- The embedded player (`player.html`) ran JavaScript sent by any page that framed it, through the `watchState` postMessage command, inside the 8bitworkshop.com origin, where it could read the GitHub token cookie. `watchState` is now accepted only from the player's own origin; `start`, `reset`, `getReplay` and `recordVideo` still work for third-party embedders.
+
 ### New platforms
 
 - **Tandy Color Computer 1/2** (`?platform=coco`): C programs build with CMOC into a DECB `.bin` (the file a real CoCo or any other emulator loads) and run on a new emulator of the MC6809E, MC6883 SAM, MC6847 VDG and the two MC6821 PIAs. It shows the 32x16 text screen, semigraphics 4 and all eight graphics modes (CG1-CG6, RG1-RG6), reads the keyboard matrix, takes the mouse as the right joystick, plays the 6-bit DAC, and honors the SAM's double-speed bit. There is no Microsoft BASIC: a small boot ROM of our own (`src/machine/cocoboot/boot.lwasm`, built into `src/machine/cocorom.ts` by `scripts/build-coco-rom.mjs`) sets up the hardware, runs the program, and provides the ROM entry points CMOC's library calls at their usual addresses (`inkey`, `printf`, `readline`, `cls`, `sound`, `readJoystickPositions`). Programs that need BASIC can load a real Color BASIC ROM with `8bws run --bios` or a project's `coco.rom`. Presets: Hello World, Graphics Modes, Joystick and Sound. Coco 3 (GIME) is not emulated.

@@ -2,7 +2,7 @@
 import { lzgmini } from "../common/util";
 import { PLATFORMS } from "../common/emu";
 import { Platform } from "../common/baseplatform";
-import { getWithBinary, loadScript, getRootBasePlatform, decodeBase64Url, decodeQueryString } from "../common/util";
+import { getWithBinary, loadScript, getRootBasePlatform, decodeBase64Url, decodeQueryString, isSameOriginMessage } from "../common/util";
 import { StateRecorderImpl } from "../common/recorder";
 import { importPlatform } from "../platform/_index";
 import { saveAs } from "file-saver";
@@ -206,6 +206,12 @@ function receiveMessage(event) {
       event.source.postMessage({ack:cmd, replay:replay}, event.origin);
     }
     else if (cmd == 'watchState') {
+      // runs caller-supplied code in our origin (which holds the GitHub token
+      // cookie), so only accept it from our own site, never a third-party embedder
+      if (!isSameOriginMessage(event.origin, window.location.origin)) {
+        console.log("Ignoring watchState from untrusted origin: " + event.origin);
+        return;
+      }
       var watchfn = new Function('platform', 'state', event.data.fn);
       stateRecorder.callbackNewCheckpoint = (state) => {
         event.source.postMessage({ack:cmd, state:watchfn(platform, state)}, event.origin);

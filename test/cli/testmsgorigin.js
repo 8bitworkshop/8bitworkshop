@@ -1,0 +1,21 @@
+var assert = require('assert');
+var util = require('gen/common/util.js');
+
+// player.html's postMessage API must not run code sent by other sites
+describe('isSameOriginMessage', function() {
+  var self = 'https://8bitworkshop.com';
+  it('accepts our own origin', function() {
+    assert.ok(util.isSameOriginMessage(self, self));
+  });
+  it('rejects other origins', function() {
+    assert.ok(!util.isSameOriginMessage('https://evil.example', self));
+    assert.ok(!util.isSameOriginMessage('http://8bitworkshop.com', self));
+    assert.ok(!util.isSameOriginMessage('https://8bitworkshop.com.evil.example', self));
+  });
+  it('rejects opaque and missing origins', function() {
+    // sandboxed iframes and file:// both report "null", so it must never match
+    assert.ok(!util.isSameOriginMessage('null', 'null'));
+    assert.ok(!util.isSameOriginMessage('', ''));
+    assert.ok(!util.isSameOriginMessage(undefined, self));
+  });
+});
