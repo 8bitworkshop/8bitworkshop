@@ -88,6 +88,11 @@ then writes it to the `8bitworkshop.exportRomPath` folder (`bin` by
 default), next to the main file, with the platform's usual extension
 such as `.nes` or `.a26`.
 
+The export folder must be inside the workspace folder, and a path that goes
+through a symbolic link is refused; the **8bitworkshop** output channel says
+why. In [Restricted Mode](https://code.visualstudio.com/docs/editor/workspace-trust),
+a workspace's own export settings are ignored.
+
 ## AI agents
 
 Agents that use VS Code's language model tools, such as Copilot's agent

@@ -400,7 +400,7 @@
           "type": "string",
           "default": "bin",
           "scope": "resource",
-          "description": "Folder for exported ROMs, relative to the main file's directory."
+          "description": "Folder for exported ROMs, relative to the main file's directory. It must be inside the workspace folder."
         },
         "8bitworkshop.toolchainPath": {
           "type": "string",
@@ -708,9 +708,11 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Builds and emulation run sandboxed. 8bitworkshop.toolchainPath is ignored, since it loads code.",
+      "description": "Builds and emulation run sandboxed. 8bitworkshop.toolchainPath is ignored, since it loads code, and ROM export settings are ignored, since they write files.",
       "restrictedConfigurations": [
-        "8bitworkshop.toolchainPath"
+        "8bitworkshop.toolchainPath",
+        "8bitworkshop.exportRom",
+        "8bitworkshop.exportRomPath"
       ]
     }
   }

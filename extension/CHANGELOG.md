@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Security: ROM export (`8bitworkshop.exportRom`) no longer writes outside the workspace folder or through symbolic links, and an untrusted workspace can't turn it on or choose its folder.
 - `.uasm` files build with urust too: urust's assembly front end can be a `mod`ule of a Rust program or a whole program with an `@reset` proc. `mod kernels;` finds `kernels.uasm`, and a `.uasm` file's `import kernels` pulls in `kernels.rs` or `kernels.uasm`. The extension claims `.uasm` and highlights its declarations, attributes and native instructions.
 - Platform detection recognizes the `@reset` proc in a `.uasm` program.
 - Rust programs (`.rs`) build with urust on every platform it supports (NES, Atari 2600/7800, C64, Atari 8-bit, Apple II, VIC-20, ZX Spectrum, ColecoVision, MSX, Game Boy, and devel-6502). Other Z80 platforms still send `.rs` to urust, but no longer get the Rust fallback language or the rust-analyzer settings, since the build would fail without a target.

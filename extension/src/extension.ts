@@ -26,6 +26,7 @@ import { TOOL_META } from '../../src/common/toolmeta';
 import { getToolForPlatform } from '../../src/common/toolselect';
 import { assetServers, AssetStore } from '../../src/tools/assets';
 import { projectReadme, writeLauncher } from './terminalcli';
+import { exportPathError } from './romexport';
 import type { PlatformInfo } from '../../src/tools/presettypes';
 import { registerTools } from './lmtools';
 import { RUST_ANALYZER_SETTINGS, hasRustAnalyzerSettings, isUrustProject, sameSetting, withRustAnalyzerSettings } from './rustanalyzer';
@@ -850,7 +851,9 @@ function sameData(a: any, b: any): boolean {
 
 /**
  * Write the build's ROM to <main dir>/<exportRomPath>/<main>.<romext>.
- * Off by default; only successful command/save builds export.
+ * Off by default; only successful command/save builds export. The file must
+ * be in the workspace folder (or, for a file opened without one, under the
+ * main file's directory); see exportPathError.
  */
 async function exportRom(target: Target, rom: Uint8Array) {
   var cfg = config(target.main);
@@ -860,6 +863,13 @@ async function exportRom(target: Target, rom: Uint8Array) {
   var ext = templates.platform(target.platform)?.romext || '.bin';
   var name = path.basename(target.main.fsPath, path.extname(target.main.fsPath)) + ext;
   var out = path.resolve(dir, folder, name);
+  // the folder that holds the project's settings, wherever its mainFile points
+  var root = target.project.folder || vscode.workspace.getWorkspaceFolder(target.main)?.uri.fsPath || dir;
+  var refused = exportPathError(root, out);
+  if (refused) {
+    output.appendLine(`Cannot export ROM to ${out}: ${refused}`);
+    return;
+  }
   try {
     await vscode.workspace.fs.createDirectory(vscode.Uri.file(path.dirname(out)));
     await vscode.workspace.fs.writeFile(vscode.Uri.file(out), rom);

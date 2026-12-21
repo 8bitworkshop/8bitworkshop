@@ -771,7 +771,8 @@ soon as the folder opens.
    restricted mode (`capabilities.untrustedWorkspaces: { supported:
    'limited' }`). `8bitworkshop.toolchainPath` loads JavaScript, so list
    it in `restrictedConfigurations`: an untrusted repo can't point it at
-   its own code.
+   its own code. `exportRom` and `exportRomPath` write files, so they are
+   restricted too.
 2. **README badge.** If the README has the IDE's badge
    (`8bitworkshop.com/...?platform=<id>&file=<main>`), that is the
    project (`origin: 'readme'`): no detection and no prompt, just the
