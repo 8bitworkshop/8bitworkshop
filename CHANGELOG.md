@@ -9,6 +9,7 @@ See [extension/CHANGELOG.md](extension/CHANGELOG.md).
 ### Security
 
 - The embedded player (`player.html`) ran JavaScript sent by any page that framed it, through the `watchState` postMessage command, inside the 8bitworkshop.com origin, where it could read the GitHub token cookie. `watchState` is now accepted only from the player's own origin; `start`, `reset`, `getReplay` and `recordVideo` still work for third-party embedders.
+- The GitHub OAuth token is kept in `localStorage` instead of the `__github_key` cookie, which was sent to the server with every request for a year and lacked `Secure`/`SameSite`. A token left in the old cookie is moved to `localStorage` on first use, and the cookie is deleted.
 
 ### New platforms
 

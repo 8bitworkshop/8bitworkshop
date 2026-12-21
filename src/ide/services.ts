@@ -1,6 +1,6 @@
 
 import { githubReadme } from "../common/links";
-import { byteArrayToString, byteArrayToUTF8, isProbablyBinary, stringToByteArray } from "../common/util";
+import { byteArrayToString, byteArrayToUTF8, getCookie, isProbablyBinary, stringToByteArray } from "../common/util";
 import { FileData } from "../common/workertypes";
 import { CodeProject, ProjectFilesystem } from "./project";
 
@@ -42,6 +42,31 @@ export function getRepos(): { [key: string]: GHRepoMetadata } {
     }
   }
   return repos;
+}
+
+// The GitHub OAuth token lives in localStorage. It used to be a cookie, which
+// was sent to the server with every request (and so could end up in logs).
+const GITHUB_TOKEN_KEY = '__github_key';
+
+interface CookieJar { cookie: string; }
+
+/**
+ * Load the saved GitHub token, moving a token left in the old cookie into
+ * localStorage and deleting the cookie.
+ */
+export function loadGithubToken(storage: Storage = localStorage, doc: CookieJar = document): string | null {
+  var legacy = getCookie(GITHUB_TOKEN_KEY, doc.cookie);
+  if (legacy) {
+    if (!storage.getItem(GITHUB_TOKEN_KEY)) storage.setItem(GITHUB_TOKEN_KEY, legacy);
+    doc.cookie = GITHUB_TOKEN_KEY + "=;path=/;max-age=0";
+  }
+  return storage.getItem(GITHUB_TOKEN_KEY) || null;
+}
+
+/** Save the GitHub token, or forget it if `token` is null. */
+export function saveGithubToken(token: string | null, storage: Storage = localStorage) {
+  if (token) storage.setItem(GITHUB_TOKEN_KEY, token);
+  else storage.removeItem(GITHUB_TOKEN_KEY);
 }
 
 export function parseGithubURL(ghurl: string) {
@@ -87,7 +112,7 @@ export class GithubService {
       this.githubToken = result.credential.accessToken;
       var user = result.user;
       this.recreateGithub();
-      document.cookie = "__github_key=" + this.githubToken + ";path=/;max-age=31536000";
+      saveGithubToken(this.githubToken);
       console.log("Stored GitHub OAUTH key");
     });
   }
@@ -101,7 +126,7 @@ export class GithubService {
     }
     // logout
     return firebase.auth().signOut().then(() => {
-      document.cookie = "__github_key=;path=/;max-age=0";
+      saveGithubToken(null);
       this.githubToken = null;
       this.recreateGithub();
     });

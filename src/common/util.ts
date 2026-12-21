@@ -855,9 +855,9 @@ export function isSameOriginMessage(origin: string, selfOrigin: string) : boolea
   return !!origin && origin !== 'null' && origin === selfOrigin;
 }
 
-export function getCookie(name: string) : string {
+export function getCookie(name: string, cookies: string = document.cookie) : string {
   var nameEQ = name + "=";
-  var ca = document.cookie.split(';');
+  var ca = cookies.split(';');
   for(var i=0;i < ca.length;i++) {
       var c = ca[i];
       while (c.charAt(0)==' ') c = c.substring(1,c.length);

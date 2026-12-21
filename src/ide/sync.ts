@@ -1,8 +1,8 @@
 import DOMPurify from "dompurify";
-import { getCookie, getFilenameForPath, getFilenamePrefix, loadScript } from "../common/util";
+import { getFilenameForPath, getFilenamePrefix, loadScript } from "../common/util";
 import { alertError, alertInfo, setWaitDialog, setWaitProgress } from "./dialogs";
 import { createNewPersistentStore } from "./project";
-import { GHSession, GithubService, getRepos, parseGithubURL } from "./services";
+import { GHSession, GithubService, getRepos, loadGithubToken, parseGithubURL } from "./services";
 import { getCurrentMainFilename, getCurrentOutput, getCurrentProject, getPlatformStore, gotoNewLocation, projectWindows, repo_id } from "./ui";
 
 declare var Octokat;
@@ -17,9 +17,8 @@ export async function getGithubService() {
         await loadScript('https://www.gstatic.com/firebasejs/8.8.1/firebase-app.js');
         await loadScript('https://www.gstatic.com/firebasejs/8.8.1/firebase-auth.js');
         await loadScript('https://8bitworkshop.com/config.js');
-        // get github API key from cookie
-        // TODO: move to service?
-        var ghkey = getCookie('__github_key');
+        // get saved github API key
+        var ghkey = loadGithubToken();
         githubService = new GithubService(Octokat, ghkey, getPlatformStore(), getCurrentProject());
         console.log("loaded github service");
     }
