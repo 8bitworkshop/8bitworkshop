@@ -1,7 +1,8 @@
 import { plainTextToHTML } from "../common/util";
 
-export function setWaitDialog(b: boolean) {
+export function setWaitDialog(b: boolean, message: string = "Please wait...") {
     if (b) {
+        $("#pleaseWaitMessage").text(message);
         setWaitProgress(0);
         $("#pleaseWaitModal").modal('show');
     } else {

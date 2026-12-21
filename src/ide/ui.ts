@@ -10,7 +10,7 @@ import { isAudioBlocked, isAudioMuted, onAudioMuteChange, onAudioStateChange, se
 import { installHDLHost } from "./hdlhost";
 import { StateRecorderImpl } from "../common/recorder";
 import {
-  arrayCompare, byteArrayToUTF8, bytesToFileData, decodeQueryString, escapeHTML, getBasePlatform, getCookie, getFilenameForPath, getFilenamePrefix,
+  arrayCompare, byteArrayToUTF8, bytesToFileData, decodeQueryString, escapeHTML, getBasePlatform, getFilenameForPath, getFilenamePrefix,
   getRootBasePlatform, getWithBinary, hex, highlightDifferences, isProbablyBinary, isProductionHost, loadScript, parseBool, stringToByteArray
 } from "../common/util";
 import { getEditorStyleForFilename, getSkeletonName, getPlatformToolHelpURL, getToolMeta, getToolVersionLabel, TOOL_META } from "../common/toolmeta";
@@ -25,7 +25,7 @@ import { alertError, alertInfo, fatalError, setWaitDialog } from "./dialogs";
 import { openSettings, loadSettings } from "./settings";
 import { getPersistStatusMessage, getQuotaExceededMessage, requestPersistentStorage } from "./storage";
 import { CodeProject, createNewPersistentStore, LocalForageFilesystem, OverlayFilesystem, ProjectFilesystem, WebPresetsFileSystem } from "./project";
-import { getRepos, parseGithubURL } from "./services";
+import { forgetStoredGithubToken, getRepos, parseGithubURL } from "./services";
 import { getPresetFilters, getPresetFilterLabel, resolvePresetFilter, PresetFilter, PRESET_FILTER_ALL, PRESET_FILTER_LOCAL_FILES, PRESET_FILTER_REPOSITORIES } from "./presetfilter";
 import { _downloadAllFilesZipFile, _downloadCassetteFile, _downloadProjectZipFile, _downloadROMImage, _downloadSourceFile, _downloadSymFile, _getCassetteFunction, _recordVideo, _shareEmbedLink } from "./shareexport";
 import { _importProjectFromGithub, _loginToGithub, _logoutOfGithub, _publishProjectToGithub, _pullProjectFromGithub, _pushProjectToGithub, _removeRepository, confirmGithubImport, importProjectFromGithub } from "./sync";
@@ -2760,6 +2760,8 @@ export function getPlatformAndRepo() {
 // start
 export async function startUI() {
   showAppVersion();
+  // earlier versions saved the GitHub token
+  if (hasLocalStorage) forgetStoredGithubToken();
   // import from github?
   if (qs.githubURL) {
     if (confirmGithubImport(qs.githubURL)) {

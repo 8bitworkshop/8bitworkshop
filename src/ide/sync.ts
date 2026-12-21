@@ -1,14 +1,14 @@
 import { escapeHTML, getFilenameForPath, getFilenamePrefix, loadScript } from "../common/util";
 import { alertError, alertInfo, setWaitDialog, setWaitProgress } from "./dialogs";
 import { createNewPersistentStore } from "./project";
-import { GHFile, GHFileChange, GHSession, GithubService, getRepos, githubImportNeedsConfirm, loadGithubScopes, loadGithubToken, parseGithubURL } from "./services";
+import { GHFile, GHFileChange, GHSession, GithubScope, GithubService, getRepos, githubImportNeedsConfirm, hasSignedInBefore, parseGithubURL } from "./services";
 import { getCurrentMainFilename, getCurrentOutput, getCurrentProject, getPlatformStore, gotoNewLocation, projectWindows, repo_id } from "./ui";
 
 declare var Octokat;
 declare var firebase;
 
 // Firebase scripts with their Subresource Integrity hashes, so a compromised
-// CDN can't run other code in our origin (which holds the GitHub token).
+// CDN can't run other code in our page (which holds the GitHub token).
 // To upgrade, change the version and recompute each hash:
 //   curl -s URL | openssl dgst -sha384 -binary | openssl base64 -A
 const FIREBASE_SCRIPTS: [string, string][] = [
@@ -30,23 +30,69 @@ const FIREBASE_CONFIG = {
     messagingSenderId: "867564614307"
 };
 
-var githubService: GithubService;
+var githubService: Promise<GithubService>;
 
-export async function getGithubService() {
+async function loadGithubService(): Promise<GithubService> {
+    // load github API client
+    await loadScript('lib/octokat.js');
+    // load firebase (pinned by SRI hash, see FIREBASE_SCRIPTS)
+    for (var [url, integrity] of FIREBASE_SCRIPTS) {
+        await loadScript(url, integrity);
+    }
+    if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
+    // no token yet: the user signs in when an operation needs it
+    var gh = new GithubService(Octokat, null, null, getPlatformStore(), getCurrentProject());
+    gh.onPopupBlocked = () => promptSignIn("Your browser blocked the GitHub sign-in window.");
+    console.log("loaded github service");
+    return gh;
+}
+
+export function getGithubService(): Promise<GithubService> {
     if (!githubService) {
-        // load github API client
-        await loadScript('lib/octokat.js');
-        // load firebase (pinned by SRI hash, see FIREBASE_SCRIPTS)
-        for (var [url, integrity] of FIREBASE_SCRIPTS) {
-            await loadScript(url, integrity);
-        }
-        if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
-        // get saved github API key
-        var ghkey = loadGithubToken();
-        githubService = new GithubService(Octokat, ghkey, loadGithubScopes(), getPlatformStore(), getCurrentProject());
-        console.log("loaded github service");
+        // share the promise, so a call while it's loading doesn't load twice
+        githubService = loadGithubService();
+        githubService.catch(() => { githubService = null; }); // let the next call retry
     }
     return githubService;
+}
+
+/**
+ * Start loading the GitHub service when a dialog that may need it opens.
+ * Browsers block a popup that opens too long after a click, so the scripts
+ * should be ready before the user clicks the dialog's button.
+ */
+function preloadGithubService() {
+    getGithubService().catch((e) => console.log("could not preload github service", e));
+}
+
+/** Show `message` with a "Sign in" button; resolves true if clicked. The click also lets us open a popup. */
+function promptSignIn(message: string): Promise<boolean> {
+    return new Promise((resolve) => {
+        setWaitDialog(false);
+        bootbox.confirm({
+            message: escapeHTML(message),
+            buttons: { confirm: { label: "Sign in to GitHub" }, cancel: { label: "Cancel" } },
+            callback: (ok) => {
+                if (ok) setWaitDialog(true, "Signing in to GitHub...");
+                resolve(!!ok);
+            }
+        });
+    });
+}
+
+/** Sign in to GitHub if we don't already have a token for `scope`. */
+async function signIn(gh: GithubService, scope: GithubScope) {
+    if (gh.hasScope(scope)) return;
+    setWaitDialog(true, hasSignedInBefore() ? "Reconnecting to GitHub..." : "Signing in to GitHub...");
+    await gh.login(scope);
+    setWaitDialog(true);
+}
+
+/** Is this an imported repository that we know is private? */
+function isPrivateRepo(ghurl: string): boolean {
+    var urlparse = parseGithubURL(ghurl);
+    var saved = urlparse && getRepos()[urlparse.repopath];
+    return !!(saved && saved.private);
 }
 
 export function getBoundGithubURL(): string {
@@ -71,16 +117,15 @@ export function confirmGithubImport(githuburl: string): boolean {
 // GITHUB stuff (TODO: move)
 
 /**
- * Run a GitHub operation, offering to sign in with private-repo access if it
- * 404s (see GithubService.withPrivateRepoAccess).
+ * Run a GitHub operation on a repository, offering to sign in if that might
+ * fix an error (see GithubService.withRepoAccess).
  */
-function withPrivateRepoAccess<T>(gh: GithubService, op: () => Promise<T>): Promise<T> {
-    return gh.withPrivateRepoAccess(op, () => {
-        setWaitDialog(false);
-        var ok = confirm("The repository was not found. If it is private, sign in to GitHub again and allow access to private repositories?");
-        if (ok) setWaitDialog(true);
-        return ok;
-    });
+async function withRepoAccess<T>(gh: GithubService, ghurl: string, op: () => Promise<T>): Promise<T> {
+    // signed out, a private repo would just 404, so sign in first
+    if (isPrivateRepo(ghurl)) await signIn(gh, 'repo');
+    return gh.withRepoAccess(op, (scope) => promptSignIn(scope == 'repo'
+        ? "The repository was not found. If it is private, sign in to GitHub and allow access to private repositories."
+        : "GitHub's limit for signed-out users has been reached. Sign in to continue."));
 }
 
 
@@ -102,10 +147,10 @@ export async function importProjectFromGithub(githuburl: string, replaceURL: boo
     // import into new store
     setWaitProgress(0.25);
     var gh = await getGithubService();
-    return withPrivateRepoAccess(gh, () => gh.import(githuburl)).then((sess1: GHSession) => {
+    return withRepoAccess(gh, githuburl, () => gh.import(githuburl)).then((sess1: GHSession) => {
         sess = sess1;
         setWaitProgress(0.75);
-        return withPrivateRepoAccess(gh, () => gh.pull(githuburl, newstore));
+        return withRepoAccess(gh, githuburl, () => gh.pull(githuburl, newstore));
     }).then((sess2: GHSession) => {
         // TODO: only first session has mainPath?
         // reload repo
@@ -120,10 +165,10 @@ export async function importProjectFromGithub(githuburl: string, replaceURL: boo
 
 export async function _loginToGithub(e) {
     var gh = await getGithubService();
-    gh.login().then(() => {
+    signIn(gh, 'public_repo').then(() => {
         alertInfo("You are signed in to GitHub.");
     }).catch((e) => {
-        alertError("Could not sign in." + e);
+        alertError("Could not sign in. " + e);
     });
 }
 
@@ -137,6 +182,7 @@ export async function _logoutOfGithub(e) {
 export function _importProjectFromGithub(e) {
     var modal = $("#importGithubModal");
     var btn = $("#importGithubButton");
+    preloadGithubService();
     modal.modal('show');
     modal.off('shown.bs.modal').on('shown.bs.modal', () => $("#importGithubURL").trigger('focus'));
     $("#importGithubURL").off('keydown').on('keydown', (e) => {
@@ -156,6 +202,7 @@ export function _publishProjectToGithub(e) {
     }
     var modal = $("#publishGithubModal");
     var btn = $("#publishGithubButton");
+    preloadGithubService();
     $("#githubRepoName").val(getFilenamePrefix(getFilenameForPath(getCurrentProject().mainPath)));
     modal.modal('show');
     btn.off('click').on('click', async () => {
@@ -172,7 +219,7 @@ export function _publishProjectToGithub(e) {
         setWaitDialog(true);
         var gh = await getGithubService();
         // private repos need 'repo' scope; public ones only 'public_repo'
-        gh.login(priv ? 'repo' : 'public_repo').then(() => {
+        signIn(gh, priv ? 'repo' : 'public_repo').then(() => {
             setWaitProgress(0.25);
             return gh.publish(name, desc, license, priv);
         }).then((_sess) => {
@@ -196,6 +243,7 @@ export function _pushProjectToGithub(e) {
     if (!ghurl) return;
     var modal = $("#pushGithubModal");
     var btn = $("#pushGithubButton");
+    preloadGithubService();
     modal.modal('show');
     btn.off('click').on('click', () => {
         var commitMsg = $("#githubCommitMsg").val() + "";
@@ -207,12 +255,13 @@ export function _pushProjectToGithub(e) {
 export function _pullProjectFromGithub(e) {
     var ghurl = getBoundGithubURL();
     if (!ghurl) return;
+    preloadGithubService();
     bootbox.confirm("Pull from repository and replace all local files? Any changes you've made will be overwritten.",
         async (ok) => {
             if (ok) {
                 setWaitDialog(true);
                 var gh = await getGithubService();
-                withPrivateRepoAccess(gh, () => gh.pull(ghurl)).then((sess: GHSession) => {
+                withRepoAccess(gh, ghurl, () => gh.pull(ghurl)).then((sess: GHSession) => {
                     setWaitDialog(false);
                     projectWindows.updateAllOpenWindows(getPlatformStore());
                 }).catch((e) => {
@@ -264,10 +313,11 @@ async function pushChangesToGithub(message: string, ghurl?: string): Promise<GHS
     setWaitDialog(true);
     var gh = await getGithubService();
     try {
-        await gh.login();
+        // ask for the right scope at once, so there's only one popup
+        await signIn(gh, isPrivateRepo(ghurl) ? 'repo' : 'public_repo');
         setWaitProgress(0.25);
         // see what changed and confirm before uploading anything
-        var { sess, changes } = await withPrivateRepoAccess(gh, () => gh.previewCommit(ghurl, files));
+        var { sess, changes } = await withRepoAccess(gh, ghurl, () => gh.previewCommit(ghurl, files));
         if (!await confirmCommit(changes)) return null;
         setWaitDialog(true);
         setWaitProgress(0.5);

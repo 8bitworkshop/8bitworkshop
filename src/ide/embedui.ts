@@ -206,8 +206,8 @@ function receiveMessage(event) {
       event.source.postMessage({ack:cmd, replay:replay}, event.origin);
     }
     else if (cmd == 'watchState') {
-      // runs caller-supplied code in our origin (which holds the GitHub token
-      // cookie), so only accept it from our own site, never a third-party embedder
+      // runs caller-supplied code in our origin (which has the user's
+      // projects), so only accept it from our own site, never a third-party embedder
       if (!isSameOriginMessage(event.origin, window.location.origin)) {
         console.log("Ignoring watchState from untrusted origin: " + event.origin);
         return;

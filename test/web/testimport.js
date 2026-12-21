@@ -9,19 +9,7 @@ var FILE = 'happy2020.c'
 var PRESETFILE = 'hello.c'
 var QS_GITHUBURL = '&githubURL=https%3A%2F%2Fgithub.com%2F' + REPO
 
-try {
-    var github_config = JSON.parse(require('fs').readFileSync('./github.json','utf-8'));
-    exports['beforeEach'] = function(browser) {
-        browser.setCookie({
-            name: '__github_key',
-            value: github_config.token,
-            path: '/'
-        });
-    }
-} catch (e) {
-    console.log('warning: need ./github.json with {token:"..."}')
-}
-
+// runs signed out, since REPO is public (the IDE doesn't save GitHub tokens)
 exports['test import GitHub'] = async function (browser) {
 
     await browser.url(`${IDEURL}?${QS_GITHUBURL}`)

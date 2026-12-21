@@ -1,6 +1,6 @@
 
 import { githubReadme } from "../common/links";
-import { byteArrayToString, byteArrayToUTF8, getCookie, isProbablyBinary, stringToByteArray } from "../common/util";
+import { byteArrayToString, byteArrayToUTF8, isProbablyBinary, stringToByteArray } from "../common/util";
 import { FileData } from "../common/workertypes";
 import { CodeProject, ProjectFilesystem } from "./project";
 
@@ -16,6 +16,7 @@ export interface GHRepoMetadata {
   sha?: string;	// head commit sha
   mainPath?: string;	// main file path
   branch?: string;	// "master" was default, now fetched from GH
+  private?: boolean;	// private repo? (so we know to sign in with 'repo' scope)
 }
 
 export interface GHSession extends GHRepoMetadata {
@@ -44,52 +45,36 @@ export function getRepos(): { [key: string]: GHRepoMetadata } {
   return repos;
 }
 
-// The GitHub OAuth token lives in localStorage. It used to be a cookie, which
-// was sent to the server with every request (and so could end up in logs).
-const GITHUB_TOKEN_KEY = '__github_key';
+// The GitHub OAuth token is kept only in memory (see GithubService), so other
+// pages on our origin, such as old releases, can't read it from storage.
+// These are the places where earlier versions saved it and its scopes.
+const OLD_TOKEN_KEY = '__github_key'; // localStorage, and before that a cookie
+const OLD_SCOPES_KEY = '__github_scopes';
+// Set if the user has signed in from this browser. Not a secret; only used to
+// word the "signing in" message.
+const SIGNED_IN_BEFORE_KEY = '__github_signed_in';
 
 interface CookieJar { cookie: string; }
 
-/**
- * Load the saved GitHub token, moving a token left in the old cookie into
- * localStorage and deleting the cookie.
- */
-export function loadGithubToken(storage: Storage = localStorage, doc: CookieJar = document): string | null {
-  var legacy = getCookie(GITHUB_TOKEN_KEY, doc.cookie);
-  if (legacy) {
-    if (!storage.getItem(GITHUB_TOKEN_KEY)) storage.setItem(GITHUB_TOKEN_KEY, legacy);
-    doc.cookie = GITHUB_TOKEN_KEY + "=;path=/;max-age=0";
-  }
-  return storage.getItem(GITHUB_TOKEN_KEY) || null;
+/** Delete any GitHub token saved by an earlier version. Call at startup. */
+export function forgetStoredGithubToken(storage: Storage = localStorage, doc: CookieJar = document) {
+  if (storage.getItem(OLD_TOKEN_KEY)) setSignedInBefore(true, storage);
+  storage.removeItem(OLD_TOKEN_KEY);
+  storage.removeItem(OLD_SCOPES_KEY);
+  doc.cookie = OLD_TOKEN_KEY + "=;path=/;max-age=0";
 }
 
-// Scopes the saved token was actually granted (comma-separated, as in
-// GitHub's X-OAuth-Scopes header). GitHub may grant more or less than we ask.
-const GITHUB_SCOPES_KEY = '__github_scopes';
+export function hasSignedInBefore(storage: Storage = localStorage): boolean {
+  return storage.getItem(SIGNED_IN_BEFORE_KEY) != null;
+}
+
+export function setSignedInBefore(b: boolean, storage: Storage = localStorage) {
+  if (b) storage.setItem(SIGNED_IN_BEFORE_KEY, 'true');
+  else storage.removeItem(SIGNED_IN_BEFORE_KEY);
+}
 
 /** OAuth scopes we request: public repos only, or private repos too. */
 export type GithubScope = 'public_repo' | 'repo';
-
-/** Save the GitHub token and its granted scopes, or forget both if `token` is null. */
-export function saveGithubToken(token: string | null, scopes?: string, storage: Storage = localStorage) {
-  if (token) {
-    storage.setItem(GITHUB_TOKEN_KEY, token);
-    storage.setItem(GITHUB_SCOPES_KEY, scopes || '');
-  } else {
-    storage.removeItem(GITHUB_TOKEN_KEY);
-    storage.removeItem(GITHUB_SCOPES_KEY);
-  }
-}
-
-/**
- * Scopes of the saved token. A token saved before scopes were recorded
- * (e.g. moved from the old cookie) was requested with 'repo', so assume that.
- */
-export function loadGithubScopes(storage: Storage = localStorage): string | null {
-  if (!storage.getItem(GITHUB_TOKEN_KEY)) return null;
-  var scopes = storage.getItem(GITHUB_SCOPES_KEY);
-  return scopes != null ? scopes : 'repo';
-}
 
 /** True if a token with `granted` scopes can do what `needed` allows. */
 export function scopesCover(granted: string | null, needed: GithubScope): boolean {
@@ -106,6 +91,12 @@ export function scopesCover(granted: string | null, needed: GithubScope): boolea
  */
 export function isNotFoundError(e: any): boolean {
   return /\bStatus: 404\b/.test(String(e && e.message));
+}
+
+/** True if an Octokat error means we've made too many API requests (few are allowed if signed out). */
+export function isRateLimitError(e: any): boolean {
+  var msg = String(e && e.message);
+  return /\bStatus: (403|429)\b/.test(msg) && /rate limit/i.test(msg);
 }
 
 /**
@@ -177,8 +168,13 @@ export async function diffFilesAgainstTree(files: GHFile[], tree: { path: string
 export class GithubService {
 
   githubCons;
-  githubToken;
+  githubToken;	// only in memory, never saved: users sign in again after a page load
   githubScopes: string | null;	// scopes granted to githubToken
+  /**
+   * Called if the browser blocks the sign-in popup, which it may do if too long
+   * has passed since a click. Should get a new click, and resolve true to retry.
+   */
+  onPopupBlocked: () => Promise<boolean>;
   github;
   store;
   project: CodeProject;
@@ -204,34 +200,43 @@ export class GithubService {
   /**
    * Sign in, asking only for `scope`. Public repos need just 'public_repo';
    * ask for 'repo' (all private repos, read/write) only when it's needed.
-   * If the saved token already covers `scope`, returns immediately.
+   * If the current token already covers `scope`, returns immediately.
    */
   async login(scope: GithubScope = 'public_repo'): Promise<void> {
     if (this.hasScope(scope)) return;
     // login via popup
     var provider = new firebase.auth.GithubAuthProvider();
     provider.addScope(scope);
-    var result = await firebase.auth().signInWithPopup(provider);
+    var result;
+    try {
+      result = await firebase.auth().signInWithPopup(provider);
+    } catch (e) {
+      if (e.code != 'auth/popup-blocked' || !this.onPopupBlocked || !await this.onPopupBlocked()) throw e;
+      result = await firebase.auth().signInWithPopup(provider);
+    }
     this.githubToken = result.credential.accessToken;
     // GitHub may grant a different set than requested (a returning user keeps
     // earlier grants; a user can also decline some), so ask what we got
     this.githubScopes = await this.fetchGrantedScopes(scope);
     this.recreateGithub();
-    saveGithubToken(this.githubToken, this.githubScopes);
-    console.log("Stored GitHub OAUTH key, scopes: " + this.githubScopes);
+    setSignedInBefore(true);
+    console.log("Signed in to GitHub, scopes: " + this.githubScopes);
   }
 
   /**
-   * Run a GitHub operation; if it 404s and our token can't see private repos,
-   * the repo may be private, so if `askUser()` agrees, sign in with 'repo'
-   * scope and retry once. (We sign in with only 'public_repo' by default.)
+   * Run a GitHub operation; if it fails in a way that signing in might fix,
+   * and `askUser()` agrees, sign in and retry once:
+   * - 404 and our token can't see private repos: the repo may be private, so
+   *   sign in with 'repo' scope. (We use only 'public_repo' by default.)
+   * - rate limited while signed out: signing in raises the limit.
    */
-  async withPrivateRepoAccess<T>(op: () => Promise<T>, askUser: () => boolean): Promise<T> {
+  async withRepoAccess<T>(op: () => Promise<T>, askUser: (scope: GithubScope) => Promise<boolean>): Promise<T> {
     try {
       return await op();
     } catch (e) {
-      if (!isNotFoundError(e) || this.hasScope('repo') || !askUser()) throw e;
-      await this.login('repo');
+      var scope: GithubScope = isNotFoundError(e) ? 'repo' : isRateLimitError(e) ? 'public_repo' : null;
+      if (!scope || this.hasScope(scope) || !await askUser(scope)) throw e;
+      await this.login(scope);
       return await op();
     }
   }
@@ -251,15 +256,10 @@ export class GithubService {
   }
 
   logout(): Promise<void> {
-    // already logged out? return immediately
-    if (!(this.githubToken && this.githubToken.length)) {
-      return new Promise<void>((yes, no) => {
-        yes();
-      });
-    }
-    // logout
+    // sign out even if we have no token, since Firebase remembers its own
+    // session across page loads
     return firebase.auth().signOut().then(() => {
-      saveGithubToken(null);
+      setSignedInBefore(false);
       this.githubToken = null;
       this.githubScopes = null;
       this.recreateGithub();
@@ -283,9 +283,16 @@ export class GithubService {
     var saved = getRepos()[urlparse.repopath];
     var branch = urlparse.branch || (saved && saved.branch);
     var repo = this.github.repos(urlparse.user, urlparse.repo);
+    var isPrivate = saved && saved.private;
     if (1 || branch == null) {
       try {
-        branch = (await repo.fetch()).defaultBranch || "master";
+        var info = await repo.fetch();
+        branch = info.defaultBranch || "master";
+        isPrivate = !!info.private;
+        // remember, so next time we can ask for the right scope up front
+        if (saved && !!saved.private != isPrivate) {
+          localStorage.setItem('__repo__' + urlparse.repopath, JSON.stringify({ ...saved, private: isPrivate }));
+        }
       } catch (e) {
         console.log("could not fetch default branch: " + e);
         branch = "main";
@@ -298,6 +305,7 @@ export class GithubService {
       reponame: urlparse.repo,
       repopath: urlparse.repopath,
       branch: branch,
+      private: isPrivate,
       subtreepath: urlparse.subtreepath,
       prefix: '', //this.getPrefix(urlparse.user, urlparse.repo),
       repo: repo,
@@ -343,7 +351,8 @@ export class GithubService {
         branch: sess.branch,
         platform_id: sess.platform_id,
         mainPath: sess.mainPath,
-        sha: sess.sha
+        sha: sess.sha,
+        private: sess.private
       };
       console.log('storing', repodata);
       localStorage.setItem(key, JSON.stringify(repodata));
