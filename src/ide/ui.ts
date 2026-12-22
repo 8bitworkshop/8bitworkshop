@@ -11,7 +11,8 @@ import { installHDLHost } from "./hdlhost";
 import { StateRecorderImpl } from "../common/recorder";
 import {
   arrayCompare, byteArrayToUTF8, bytesToFileData, decodeQueryString, escapeHTML, getBasePlatform, getFilenameForPath, getFilenamePrefix,
-  getRootBasePlatform, getWithBinary, hex, highlightDifferences, isProbablyBinary, isProductionHost, loadScript, parseBool, stringToByteArray
+  getRootBasePlatform, getWithBinary, hex, highlightDifferences, isProbablyBinary, isProductionHost, loadScript, parseBool, plainTextToHTML,
+  stringToByteArray
 } from "../common/util";
 import { getEditorStyleForFilename, getSkeletonName, getPlatformToolHelpURL, getToolMeta, getToolVersionLabel, TOOL_META } from "../common/toolmeta";
 import { getAppVersionLabel } from "../common/version";
@@ -749,7 +750,7 @@ async function _openLocalDirectory(e) {
 
 async function promptUser(message: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    bootbox.prompt(DOMPurify.sanitize(message), (result) => {
+    bootbox.prompt(plainTextToHTML(message), (result) => {
       resolve(result);
     });
   });

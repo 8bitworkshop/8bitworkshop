@@ -20,6 +20,19 @@ describe('isSameOriginMessage', function() {
   });
 });
 
+// recordVideo sends the GIF back to any embedder, but only same-origin
+// pages may ask for a filename (which starts a download)
+describe('canSaveRecording', function() {
+  var self = 'https://8bitworkshop.com';
+  it('allows only same-origin recordings with a filename', function() {
+    assert.ok(util.canSaveRecording(self, 'out.gif', self));
+    assert.ok(!util.canSaveRecording('https://evil.example', 'out.gif', self));
+    assert.ok(!util.canSaveRecording('null', 'out.gif', 'null'));
+    assert.ok(!util.canSaveRecording(self, '', self));
+    assert.ok(!util.canSaveRecording(undefined, 'out.gif', self));
+  });
+});
+
 // alerts show plain text, so URLs and filenames from imported repos can't inject HTML
 describe('plainTextToHTML', function() {
   it('escapes HTML and keeps line breaks', function() {

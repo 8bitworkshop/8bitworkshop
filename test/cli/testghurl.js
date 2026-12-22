@@ -28,6 +28,31 @@ describe('parseGithubURL', function() {
       assert.strictEqual(services.parseGithubURL('https://github.com/' + bad + '/r'), null, 'user ' + bad);
     }
   });
+  // Octokat pastes the branch into the ref path unescaped, and URL
+  // normalization turns backslashes into '/' (e.g. ..\..\..\user -> /user)
+  it('rejects traversal and metacharacters in branch and subtree paths', function() {
+    for (var bad of ['..', '.', '..\\..\\..\\user', 'main%2F..', 'main?x=1', 'main#x', 'main\\x', 'a b', 'main//x']) {
+      assert.strictEqual(services.parseGithubURL('https://github.com/u/r/tree/' + bad), null, 'branch ' + bad);
+    }
+    for (var badPath of ['../x', 'a/../b', 'a\\b', 'a//b', 'a/./b']) {
+      assert.strictEqual(services.parseGithubURL('https://github.com/u/r/tree/main/' + badPath), null, 'subtree ' + badPath);
+    }
+    var p = services.parseGithubURL('https://github.com/u/r/tree/feature/Sub');
+    assert.strictEqual(p.branch, 'feature');
+    assert.strictEqual(p.subtreepath, 'Sub');
+    p = services.parseGithubURL('https://github.com/u/r/tree/v1.2_3-rc');
+    assert.strictEqual(p.branch, 'v1.2_3-rc');
+    // a bare /tree URL has no branch; the import fetches the default branch
+    p = services.parseGithubURL('https://github.com/u/r/tree');
+    assert.strictEqual(p.branch, undefined);
+  });
+  it('validates branch names before requesting refs', function() {
+    assert.ok(services.isValidGithubBranch('main'));
+    assert.ok(services.isValidGithubBranch('release/1.0'));
+    for (var bad of ['', '.', '..', '..\\..\\user', 'main?x=1', 'main#x', 'main%2F..', 'a b', 'a//b']) {
+      assert.ok(!services.isValidGithubBranch(bad), bad);
+    }
+  });
 });
 
 describe('githubImportNeedsConfirm', function() {

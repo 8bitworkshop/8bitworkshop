@@ -863,3 +863,8 @@ export function lastAtOrBefore(sorted: number[], x: number): number | null {
 export function isSameOriginMessage(origin: string, selfOrigin: string) : boolean {
   return !!origin && origin !== 'null' && origin === selfOrigin;
 }
+
+/** True if a recording from `origin` may be downloaded under `filename`. */
+export function canSaveRecording(origin: string, filename: string, selfOrigin: string): boolean {
+  return !!filename && isSameOriginMessage(origin, selfOrigin);
+}

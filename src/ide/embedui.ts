@@ -2,7 +2,7 @@
 import { lzgmini } from "../common/util";
 import { PLATFORMS } from "../common/emu";
 import { Platform } from "../common/baseplatform";
-import { getWithBinary, loadScript, getRootBasePlatform, decodeBase64Url, decodeQueryString, isSameOriginMessage } from "../common/util";
+import { canSaveRecording, getWithBinary, loadScript, getRootBasePlatform, decodeBase64Url, decodeQueryString, isSameOriginMessage } from "../common/util";
 import { StateRecorderImpl } from "../common/recorder";
 import { importPlatform } from "../platform/_index";
 import { saveAs } from "file-saver";
@@ -220,7 +220,7 @@ function receiveMessage(event) {
     else if (cmd == 'recordVideo') {
       recordVideo(event.data.intervalMsec, event.data.maxFrames, function(blob) {
         // other sites get the GIF back in the reply, but can't start a download
-        if (event.data.filename && isSameOriginMessage(event.origin, window.location.origin)) {
+        if (canSaveRecording(event.origin, event.data.filename, window.location.origin)) {
           saveAs(blob, event.data.filename);
         }
         event.source.postMessage({ack:cmd, gif:blob}, event.origin);

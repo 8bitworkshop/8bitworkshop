@@ -108,14 +108,34 @@ export function isValidGithubName(name: string): boolean {
   return /^[A-Za-z0-9_.-]+$/.test(name || '') && name != '.' && name != '..';
 }
 
+/**
+ * True if `branch` is safe to pass to Octokat's unescaped ref path: no URL
+ * separators/metacharacters or traversal segments (backslashes and %-escapes
+ * can turn into '/' or '..' when the URL is normalized).
+ */
+export function isValidGithubBranch(branch: string): boolean {
+  if (!branch || /[\\?#%\s\x00-\x1f\x7f]/.test(branch)) return false;
+  return branch.split('/').every((seg) => !!seg && seg != '.' && seg != '..');
+}
+
+/** True if `path` has no traversal segments or characters unsafe in tree lookups. */
+export function isValidGithubTreePath(path: string): boolean {
+  if (!path) return true;
+  if (/[\\\x00-\x1f\x7f]/.test(path)) return false;
+  return path.split('/').every((seg) => !!seg && seg != '.' && seg != '..');
+}
+
 export function parseGithubURL(ghurl: string) {
-  var toks = (ghurl || '').split('/', 8);
+  var toks = (ghurl || '').split('/');
   if (toks.length < 5) return null;
   if (toks[0] != 'https:' || toks[1] != '') return null;
   if (toks[2] != 'github.com') return null;
   if (!isValidGithubName(toks[3]) || !isValidGithubName(toks[4])) return null;
   if (toks[5] && toks[5] != 'tree') return null;
-  return { user: toks[3], repo: toks[4], repopath: toks[3] + '/' + toks[4], branch: toks[6], subtreepath: toks[7] };
+  if (toks[5] == 'tree' && toks[6] && !isValidGithubBranch(toks[6])) return null;
+  var subtreepath = toks.length > 7 ? toks.slice(7).join('/') : undefined;
+  if (subtreepath && !isValidGithubTreePath(subtreepath)) return null;
+  return { user: toks[3], repo: toks[4], repopath: toks[3] + '/' + toks[4], branch: toks[6], subtreepath: subtreepath };
 }
 
 /**
@@ -281,7 +301,9 @@ export class GithubService {
     }
     // use saved branch, or load default from rpo
     var saved = getRepos()[urlparse.repopath];
-    var branch = urlparse.branch || (saved && saved.branch);
+    var savedBranch = saved && saved.branch;
+    if (savedBranch && !isValidGithubBranch(savedBranch)) savedBranch = null;
+    var branch = urlparse.branch || savedBranch;
     var repo = this.github.repos(urlparse.user, urlparse.repo);
     var isPrivate = saved && saved.private;
     if (1 || branch == null) {
@@ -319,6 +341,9 @@ export class GithubService {
     var sess;
     return this.getGithubSession(ghurl).then((session) => {
       sess = session;
+      if (!isValidGithubBranch(sess.branch)) {
+        throw new Error("Invalid branch name.");
+      }
       return sess.repo.git.refs.heads(sess.branch).fetch();
     })
       .then((head) => {
