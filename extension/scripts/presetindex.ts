@@ -29,12 +29,15 @@ function readPlatformMenu(): [string, string, string][] {
   var html = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf-8').replace(/<!--[\s\S]*?-->/g, '');
   var out: [string, string, string][] = [];
   var family = '';
-  var re = /href="javascript:void\(0\)">([^<]+)<|href="\?platform=([^"&]+)">([^<]+)</g;
+  // a family is the label of a submenu; don't match its href, which is only a placeholder
+  var re = /dropdown-submenu">\s*<a[^>]*>([^<]+)<|href="\?platform=([^"&]+)">([^<]+)</g;
   var m: RegExpExecArray | null;
   while ((m = re.exec(html)) != null) {
     if (m[1]) family = m[1].trim();
     else if (family) out.push([family, m[2], m[3].replace(/&amp;/g, '&').trim()]);
   }
+  // fail the build rather than ship an empty index if the menu's markup changes
+  if (!out.length) throw new Error('no platforms found in the index.html menu');
   return out;
 }
 
