@@ -7,12 +7,13 @@ var path = require('path');
 var CSP = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'csp.json'), 'utf-8'));
 
 // Directives that <meta> ignores and must not be relied on in the static pages.
-var META_UNSUPPORTED = /^(frame-ancestors|report-uri|report-to|sandbox)$/;
+var META_UNSUPPORTED = /^(frame-ancestors|report-uri|report-to|sandbox)(\s|$)/;
 var META_RE = /<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]*)"\s*\/?>/i;
 
 describe('Content Security Policy in HTML pages', function() {
-  for (var page of Object.keys(CSP)) {
-    var html = fs.readFileSync(path.join(__dirname, '..', '..', page), 'utf-8');
+  // const, not var: the it() callbacks run after this loop has finished
+  for (const page of Object.keys(CSP)) {
+    const html = fs.readFileSync(path.join(__dirname, '..', '..', page), 'utf-8');
     it(page + ' has a meta policy matching csp.json', function() {
       var m = META_RE.exec(html);
       assert.ok(m, 'missing meta CSP in ' + page);

@@ -42,6 +42,9 @@ describe('parseGithubURL', function() {
     assert.strictEqual(p.subtreepath, 'Sub');
     p = services.parseGithubURL('https://github.com/u/r/tree/v1.2_3-rc');
     assert.strictEqual(p.branch, 'v1.2_3-rc');
+    // trailing slashes are ignored
+    assert.strictEqual(services.parseGithubURL('https://github.com/u/r/tree/main/sub/').subtreepath, 'sub');
+    assert.strictEqual(services.parseGithubURL('https://github.com/u/r/tree/main/').subtreepath, '');
     // a bare /tree URL has no branch; the import fetches the default branch
     p = services.parseGithubURL('https://github.com/u/r/tree');
     assert.strictEqual(p.branch, undefined);

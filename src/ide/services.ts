@@ -133,7 +133,8 @@ export function parseGithubURL(ghurl: string) {
   if (!isValidGithubName(toks[3]) || !isValidGithubName(toks[4])) return null;
   if (toks[5] && toks[5] != 'tree') return null;
   if (toks[5] == 'tree' && toks[6] && !isValidGithubBranch(toks[6])) return null;
-  var subtreepath = toks.length > 7 ? toks.slice(7).join('/') : undefined;
+  // ignore trailing slashes, e.g. tree/main/sub/
+  var subtreepath = toks.length > 7 ? toks.slice(7).join('/').replace(/\/+$/, '') : undefined;
   if (subtreepath && !isValidGithubTreePath(subtreepath)) return null;
   return { user: toks[3], repo: toks[4], repopath: toks[3] + '/' + toks[4], branch: toks[6], subtreepath: subtreepath };
 }

@@ -1,16 +1,40 @@
 #!/usr/bin/env python3
 import argparse
 import http.server
+import io
 import json
 import os
+import re
 
 # Content Security Policy for each page (see --csp)
 CSP_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'csp.json')
 CSP_REPORT_PATH = '/csp-report'
+# the pages' own copy of the policy, which browsers always enforce
+CSP_META_RE = re.compile(rb'<meta\s+http-equiv="Content-Security-Policy"[^>]*>', re.I)
 
 class MyHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
     csp_header = None  # header name, or None to send no policy
     csp_policies = {}
+
+    def page_name(self):
+        return self.path.split('?')[0].split('#')[0].lstrip('/') or 'index.html'
+
+    def send_head(self):
+        # report mode must not block anything, so remove the page's <meta> policy
+        page = self.page_name()
+        if self.csp_header != 'Content-Security-Policy-Report-Only' or page not in self.csp_policies:
+            return super().send_head()
+        try:
+            with open(os.path.join(self.directory, page), 'rb') as f:
+                html = CSP_META_RE.sub(b'', f.read())
+        except OSError:
+            self.send_error(404)
+            return None
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html')
+        self.send_header('Content-Length', str(len(html)))
+        self.end_headers()
+        return io.BytesIO(html)
 
     def end_headers(self):
         self.send_my_headers()
@@ -21,8 +45,8 @@ class MyHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Pragma", "no-cache")
         self.send_header("Expires", "0")
         # only for pages: a worker script with its own policy would be stricter
-        # than production, where the policy will be a <meta> tag
-        page = self.path.split('?')[0].split('#')[0].lstrip('/') or 'index.html'
+        # than production, where the policy is a <meta> tag
+        page = self.page_name()
         if self.csp_header and page in self.csp_policies:
             policy = self.csp_policies[page] + ['report-uri ' + CSP_REPORT_PATH]
             self.send_header(self.csp_header, '; '.join(policy))
