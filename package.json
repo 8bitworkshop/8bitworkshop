@@ -1,6 +1,6 @@
 {
   "name": "8bitworkshop",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "author": "Steven Hugg",
   "category": "Development",
   "description": "8bitworkshop.com retro programming IDE",
@@ -15,6 +15,7 @@
   "dependencies": {
     "@codemirror/commands": "^6.10.2",
     "@codemirror/lang-markdown": "^6.5.0",
+    "@codemirror/lang-rust": "^6.0.2",
     "@codemirror/view": "^6.39.14",
     "@fazelstudio/codemirror-lang-c": "^0.1.0",
     "@leeoniya/ufuzzy": "^1.0.19",
@@ -61,11 +62,11 @@
     "mocha": "^12.0.1",
     "mocha-suppress-logs": "^0.6.0",
     "supports-terminal-graphics": "^0.1.0",
-    "typescript": "^5.9.2",
-    "typescript-formatter": "^7.2.2"
+    "typescript": "^5.9.2"
   },
   "optionalDependencies": {
-    "chromedriver": "^154.0.0",
+    "chromedriver": "^155.0.0",
+    "geckodriver": "^8.0.0",
     "heapdump": "^0.3.15",
     "jsfuzz": "^1.0.14",
     "nightwatch": "^3.12.2"
@@ -73,14 +74,18 @@
   "peerDependencies": {
     "quickjs-wasi": "^2.2.0"
   },
+  "config": {
+    "_comment": "let the chromedriver installer match the locally installed Chrome",
+    "detect_chromedriver_version": true
+  },
   "overrides": {
     "fetch-vcr": {
       "node-fetch": "2.6.7"
-    },
-    "serialize-javascript": "6.0.2"
+    }
   },
   "scripts": {
     "build": "make prepare",
+    "hooks": "git config core.hooksPath .githooks",
     "test": "npm run tsbuild && npm run test-node",
     "tsbuild": "tsc --build tsconfig.json test/tsconfig.json",
     "tslint": "tsc --build -noEmit tsconfig.json test/tsconfig.json",
@@ -97,13 +102,16 @@
     "test-verilog": "NODE_PATH=$(pwd) mocha --timeout 60000 test/verilog/testverilog.js",
     "test-extension": "cd extension && npm run assets-quick && npm run test",
     "test-web-quick": "nightwatch -e chrome test/web/testembed.js",
+    "test-web-firefox": "nightwatch -e firefox test/web/testembed.js",
     "test-web-all": "nightwatch -e chrome test/web",
+    "test-web-all-firefox": "nightwatch -e firefox test/web",
     "fuzzbasic": "jsfuzz gen/common/basic/fuzz.js ~/basic/corpus/ --versifier false",
     "fuzzhdl": "jsfuzz -r binaryen gen/common/hdl/fuzz.js ~/verilator/corpus/ --versifier false",
     "cli": "node gen/tools/8bws.js",
     "buildpresets": "NODE_PATH=$(pwd) node gen/tools/buildpresets.js",
     "compatcheck": "NODE_PATH=$(pwd) node gen/tools/compatcheck.js",
     "toolversions": "node gen/tools/toolversions.js",
+    "gen-urustmods": "node scripts/urustmods.mjs",
     "notices": "node scripts/url-licenses.mjs --notices --write",
     "release": "node scripts/release.mjs",
     "doctools": "node gen/tools/doctools.js",

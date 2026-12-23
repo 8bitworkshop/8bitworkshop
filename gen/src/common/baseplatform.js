@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.Base6809MachinePlatform = exports.BaseZ80MachinePlatform = exports.Base6502MachinePlatform = exports.BaseMachinePlatform = exports.Base6809Platform = exports.BaseZ80Platform = exports.Base6502Platform = exports.BaseDebugPlatform = exports.BasePlatform = exports.BreakpointList = exports.DebugSymbols = exports.getToolForFilename_z80 = exports.getToolForFilename_arm32 = exports.getToolForFilename_6809 = exports.getToolForFilename_6502 = void 0;
+exports.Base6809MachinePlatform = exports.BaseZ80MachinePlatform = exports.Base6502MachinePlatform = exports.BaseMachinePlatform = exports.Base6809Platform = exports.BaseZ80Platform = exports.Base6502Platform = exports.BaseDebugPlatform = exports.TRAP_SPIN_FRAMES = exports.BasePlatform = exports.BreakpointList = exports.DebugSymbols = exports.getToolForFilename_z80 = exports.getToolForFilename_arm32 = exports.getToolForFilename_6809 = exports.getToolForFilename_6502 = void 0;
 exports.isDebuggable = isDebuggable;
 exports.inspectSymbol = inspectSymbol;
 exports.cpuStateToLongString_6502 = cpuStateToLongString_6502;
@@ -34,6 +34,7 @@ const _6809_1 = require("./cpu/6809");
 const MOS6502_1 = require("./cpu/MOS6502");
 const probe_1 = require("./probe");
 const wasmplatform_1 = require("./wasmplatform");
+const sourcevars_1 = require("./sourcevars");
 ;
 ;
 class DebugSymbols {
@@ -98,8 +99,15 @@ class BasePlatform {
         var _a;
         var o = {};
         o.state = this.saveState();
-        if ((_a = this.debugSymbols) === null || _a === void 0 ? void 0 : _a.debuginfo)
-            o.debuginfo = this.debugSymbols.debuginfo;
+        if ((_a = this.debugSymbols) === null || _a === void 0 ? void 0 : _a.debuginfo) {
+            // source variables and globals have their own value views; listing the
+            // raw records here would only show where they are, not what they hold
+            const info = Object.assign({}, this.debugSymbols.debuginfo);
+            delete info['sourceVariables'];
+            delete info['globalVariables'];
+            if (Object.keys(info).length)
+                o.debuginfo = info;
+        }
         return o;
     }
     readFile(path) {
@@ -111,6 +119,42 @@ class BasePlatform {
     }
 }
 exports.BasePlatform = BasePlatform;
+// How many consecutive frame boundaries the CPU has to sit on a trap spin
+// before the program is declared dead. A debugger can stop in the stub for a
+// frame (a breakpoint, a single step), and one frame is not enough to tell a
+// real hang from that.
+exports.TRAP_SPIN_FRAMES = 10;
+function readTrapStackByte(platform, addr) {
+    const p = platform;
+    if (typeof p.readAddress === 'function')
+        return p.readAddress(addr) & 0xff;
+    if (p.machine && typeof p.machine.readConst === 'function')
+        return p.machine.readConst(addr) & 0xff;
+    if (p.machine && typeof p.machine.read === 'function')
+        return p.machine.read(addr) & 0xff;
+    return null;
+}
+// A jsr pushes its last byte, so the return address on top of the stack is
+// site + 2. SP points just below the last byte pushed.
+function trapSite6502(platform) {
+    const sp = platform.getSP();
+    if (typeof sp !== 'number')
+        return null;
+    const lo = readTrapStackByte(platform, 0x100 + ((sp + 1) & 0xff));
+    const hi = readTrapStackByte(platform, 0x100 + ((sp + 2) & 0xff));
+    if (lo == null || hi == null)
+        return null;
+    return (((hi << 8) | lo) - 2) & 0xffff;
+}
+// A call pushes site + 3; SP points at the low byte of the return address.
+function trapSiteZ80(platform) {
+    const sp = platform.getSP() & 0xffff;
+    const lo = readTrapStackByte(platform, sp);
+    const hi = readTrapStackByte(platform, (sp + 1) & 0xffff);
+    if (lo == null || hi == null)
+        return null;
+    return (((hi << 8) | lo) - 3) & 0xffff;
+}
 class BaseDebugPlatform extends BasePlatform {
     constructor() {
         super(...arguments);
@@ -120,6 +164,7 @@ class BaseDebugPlatform extends BasePlatform {
         this.debugClock = 0;
         this.breakpoints = new BreakpointList();
         this.frameCount = 0;
+        this.trapSpinFrames = 0;
         // Some CPU cores save their program counter one byte before or after the
         // opcode they are on, so a raw PC lands on an operand or on the previous
         // instruction. debugPCDelta corrects it: getCPUState() and saveState()
@@ -165,6 +210,7 @@ class BaseDebugPlatform extends BasePlatform {
         this.onBreakpointHit = null;
         this.clearBreakpoint('debug');
         this.frameCount = 0;
+        this.trapSpinFrames = 0;
     }
     setDebugCondition(debugCond) {
         this.setBreakpoint('debug', debugCond);
@@ -208,7 +254,105 @@ class BaseDebugPlatform extends BasePlatform {
         this.preFrame();
         var steps = this.advance(novideo);
         this.postFrame();
+        this.checkTrapSpin();
         return steps;
+    }
+    /** The PC a stop is at, including a banked effective PC where a platform
+     *  reports one in EPC. */
+    debugPC() {
+        const c = this.getCPUState();
+        return c && c.EPC != null ? c.EPC : (c ? c.PC : this.getPC());
+    }
+    /** The source variables live at the current PC, from the build's debug
+     *  info (urust, oscar64), keyed `name:type`; empty when there are none. */
+    getSourceVariables() {
+        var _a;
+        const vars = (0, sourcevars_1.sourceVariablesOf)((_a = this.debugSymbols) === null || _a === void 0 ? void 0 : _a.debuginfo);
+        if (!vars.length)
+            return {};
+        return (0, sourcevars_1.sourceVariableTree)(vars, this.debugPC(), this.debugSymbols.symbolmap, this.debugSymbols.symbolsizes, a => (0, sourcevars_1.readSourceByte)(this, a)) || {};
+    }
+    /** The live source variables to draw at the end of the lines that name
+     *  them, keyed by 1-based line number; empty without variable info. */
+    getInlineSourceValues(lines, lineText, stopLine) {
+        var _a;
+        const vars = (0, sourcevars_1.sourceVariablesOf)((_a = this.debugSymbols) === null || _a === void 0 ? void 0 : _a.debuginfo);
+        if (!vars.length)
+            return new Map();
+        return (0, sourcevars_1.inlineSourceValues)(vars, this.debugPC(), this.debugSymbols.symbolmap, this.debugSymbols.symbolsizes, lines, lineText, a => (0, sourcevars_1.readSourceByte)(this, a), stopLine);
+    }
+    /** The writable source-declared globals (`static`, `reg!`) and their
+     *  values, keyed `name:type`; constants in ROM are left out. */
+    getGlobalVariables() {
+        var _a;
+        const vars = (0, sourcevars_1.writableGlobalVariablesOf)((_a = this.debugSymbols) === null || _a === void 0 ? void 0 : _a.debuginfo);
+        if (!vars.length)
+            return {};
+        return (0, sourcevars_1.globalVariableTree)(vars, a => (0, sourcevars_1.readSourceByte)(this, a)) || {};
+    }
+    getDebugTree() {
+        var _a, _b;
+        const tree = super.getDebugTree();
+        if ((0, sourcevars_1.sourceVariablesOf)((_a = this.debugSymbols) === null || _a === void 0 ? void 0 : _a.debuginfo).length) {
+            tree.Locals = { $$: () => this.getSourceVariables() };
+        }
+        if ((0, sourcevars_1.writableGlobalVariablesOf)((_b = this.debugSymbols) === null || _b === void 0 ? void 0 : _b.debuginfo).length) {
+            tree.Globals = { $$: () => this.getGlobalVariables() };
+        }
+        return tree;
+    }
+    inspect(sym) {
+        var _a, _b;
+        const vars = (0, sourcevars_1.sourceVariablesOf)((_a = this.debugSymbols) === null || _a === void 0 ? void 0 : _a.debuginfo);
+        if (vars.length) {
+            const v = (0, sourcevars_1.liveSourceVariables)(vars, this.debugPC(), this.debugSymbols.symbolmap, this.debugSymbols.symbolsizes).find(v => v.name === sym);
+            if (v)
+                return (0, sourcevars_1.formatSourceVariableLine)(v, a => (0, sourcevars_1.readSourceByte)(this, a));
+        }
+        const g = (0, sourcevars_1.globalVariablesOf)((_b = this.debugSymbols) === null || _b === void 0 ? void 0 : _b.debuginfo).find(g => g.name === sym);
+        if (g)
+            return (0, sourcevars_1.formatSourceVariableLine)(g, a => (0, sourcevars_1.readSourceByte)(this, a));
+        return super.inspect(sym);
+    }
+    /**
+     * The site of a trap the CPU is sitting on, read from the return address a
+     * `jsr` (6502) or `call` (Z80) pushed. Null where there is no such stack.
+     */
+    getTrapSite() {
+        return null;
+    }
+    /**
+     * urust's trap stub ends in a jump-to-self at `__trap_spin`. A program that
+     * reaches it has panicked and will never leave, but it is the program's way
+     * of stopping, so hosts would otherwise run it forever. Ten consecutive
+     * frame boundaries on the symbol is a hang; report the site the stub was
+     * called from and stop.
+     */
+    checkTrapSpin() {
+        var _a, _b;
+        const spin = (_b = (_a = this.debugSymbols) === null || _a === void 0 ? void 0 : _a.symbolmap) === null || _b === void 0 ? void 0 : _b['__trap_spin'];
+        if (typeof spin !== 'number') {
+            this.trapSpinFrames = 0;
+            return;
+        }
+        const pc = this.getPC();
+        // A clock-based CPU can end a frame mid-instruction, and its PC then names
+        // something other than the opcode (the VIC-20/C64 WASM cores do). Once a
+        // stable frame has put us on the spin, an unstable frame keeps the count:
+        // the CPU is still executing the jump-to-self.
+        if (this.isStable() || this.trapSpinFrames === 0) {
+            if (pc !== spin) {
+                this.trapSpinFrames = 0;
+                return;
+            }
+        }
+        if (++this.trapSpinFrames < exports.TRAP_SPIN_FRAMES)
+            return;
+        this.trapSpinFrames = 0;
+        const site = this.getTrapSite();
+        const halt = new emu_1.EmuHalt(site != null ? `Program trapped at $${(0, util_1.hex)(site, 4)}` : 'Program trapped in __trap_spin');
+        halt.pc = site != null ? site : spin;
+        throw halt;
     }
     evalDebugCondition() {
         if (this.debugCallback && !this.debugBreakState) {
@@ -384,6 +528,9 @@ class Base6502Platform extends BaseDebugPlatform {
     getOriginPC() {
         return (this.readAddress(0xfffc) | (this.readAddress(0xfffd) << 8)) & 0xffff;
     }
+    getTrapSite() {
+        return trapSite6502(this);
+    }
     disassemble(pc, read) {
         return (0, disasm6502_1.disassemble6502)(pc, read(pc), read(pc + 1), read(pc + 2));
     }
@@ -476,6 +623,9 @@ class BaseZ80Platform extends BaseDebugPlatform {
     getPC() { return this._cpu.getPC(); }
     getSP() { return this._cpu.getSP(); }
     isStable() { return true; }
+    getTrapSite() {
+        return trapSiteZ80(this);
+    }
     // TODO: refactor other parts into here
     runCPU(cpu, cycles) {
         this._cpu = cpu; // TODO?
@@ -542,6 +692,9 @@ class Base6809Platform extends BaseZ80Platform {
         //this.getOpcodeMetadata = function() { }
         this.getToolForFilename = toolselect_1.getToolForFilename_6809;
     }
+    // urust reaches its trap stub with `lbra __trap` (not a call), so no return
+    // address on the stack names the site; the spin address is all there is.
+    getTrapSite() { return null; }
     newCPU(membus) {
         var cpu = Object.create((0, _6809_1.CPU6809)());
         cpu.init(membus.write, membus.read, 0);
@@ -879,11 +1032,17 @@ class Base6502MachinePlatform extends BaseMachinePlatform {
     constructor() {
         super(...arguments);
         this.getOpcodeMetadata = getOpcodeMetadata_6502;
+        /** True when the machine's CPU has the 65C02's extra opcodes (e.g. the Apple //e). */
+        this.cpu65c02 = false;
+    }
+    getTrapSite() {
+        return trapSite6502(this);
     }
     getToolForFilename(fn) { return (0, toolselect_1.getToolForFilename_6502)(fn); }
     getDefaultExtensions() { return [".c", ".cpp", ".o64", ".acme", ".xa", ".ca65", ".dasm", ".ecs", ".wiz"]; }
     disassemble(pc, read) {
-        return (0, disasm6502_1.disassemble6502)(pc, read(pc), read(pc + 1), read(pc + 2));
+        var b0 = read(pc), b1 = read(pc + 1), b2 = read(pc + 2);
+        return this.cpu65c02 ? (0, disasm6502_1.disassemble65C02)(pc, b0, b1, b2) : (0, disasm6502_1.disassemble6502)(pc, b0, b1, b2);
     }
     getDebugCategories() {
         if (isDebuggable(this.machine))
@@ -906,6 +1065,9 @@ class BaseZ80MachinePlatform extends BaseMachinePlatform {
         super(...arguments);
         //getOpcodeMetadata     = getOpcodeMetadata_z80;
         this.getToolForFilename = toolselect_1.getToolForFilename_z80;
+    }
+    getTrapSite() {
+        return trapSiteZ80(this);
     }
     getDefaultExtensions() { return [".c", ".ns", ".s", ".scc", ".sgb", ".z", ".wiz"]; }
     getDebugCategories() {

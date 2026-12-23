@@ -78,8 +78,8 @@ exports.SourceFile = SourceFile;
 ;
 ;
 function buildProducts(r) {
-    const { listings, symbolmap, symbolsizes, segments } = r;
-    return { listings, symbolmap, symbolsizes, segments };
+    const { listings, symbolmap, symbolsizes, segments, debuginfo } = r;
+    return { listings, symbolmap, symbolsizes, segments, debuginfo };
 }
 function isUnchanged(result) {
     return ('unchanged' in result);

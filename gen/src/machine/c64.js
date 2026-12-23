@@ -23,8 +23,9 @@ class C64_WASMMachine extends wasmplatform_1.BaseWASMMachine {
         this.lightpen_y = 0;
         this.cia1ofs = -1;
     }
-    loadBIOS(srcArray) {
-        super.loadBIOS(srcArray);
+    recreateMachine() {
+        this.cia1view = null; // pointed into the old machine
+        super.recreateMachine();
     }
     reset() {
         super.reset();

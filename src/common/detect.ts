@@ -64,7 +64,7 @@ const SYSTEM_HEADERS: { [header: string]: string[] } = {
   'vic20.h': ['vic20'],
   'cbm.h': ['c64', 'vic20'],
   'apple2.h': ['apple2'],
-  'apple2enh.h': ['apple2'],
+  'apple2enh.h': ['apple2.enh'],
   'atari.h': ['atari8-800'],
   'atari5200.h': ['atari8-5200'],
   'atari7800.h': ['atari7800'],
@@ -75,11 +75,12 @@ const SYSTEM_HEADERS: { [header: string]: string[] } = {
   'vcs.h': ['vcs'],
   'macro.h': ['vcs'],
   'vectrex.h': ['vectrex'],
+  'coco.h': ['coco'],
 };
 
 // cc65 targets (cl65 -t / --target) and the platforms they build for
 const CC65_TARGETS: { [target: string]: string } = {
-  'nes': 'nes', 'c64': 'c64', 'vic20': 'vic20', 'apple2': 'apple2', 'apple2enh': 'apple2',
+  'nes': 'nes', 'c64': 'c64', 'vic20': 'vic20', 'apple2': 'apple2', 'apple2enh': 'apple2.enh',
   'atari': 'atari8-800', 'atari5200': 'atari8-5200', 'atari7800': 'atari7800',
   'atari2600': 'vcs', 'pce': 'pce',
 };
@@ -94,6 +95,15 @@ const FINGERPRINTS: { re: RegExp, platforms: string[], reason: string }[] = [
   { re: /\b(SDLSTL|COLPF[0-4]|DLISTL|ANTIC\.)\b|\$[dD]40[aA]\b/, platforms: ['atari8-800', 'atari8-5200'], reason: 'uses Atari 8-bit ANTIC/GTIA registers' },
   { re: /\bdisplay_off\(\)|\bSHOW_BKG\b|\bset_bkg_data\b/, platforms: ['gb'], reason: 'calls GBDK functions' },
   { re: /\bWait_Recal\b|\bIntensity_[0-9a-z]+\b/, platforms: ['vectrex'], reason: 'calls Vectrex BIOS routines' },
+  // urust programs name one of rs8's per-platform register modules
+  { re: /\brs8::nes\b/, platforms: ['nes'], reason: 'uses the rs8 NES library' },
+  { re: /\brs8::vcs\b/, platforms: ['vcs'], reason: 'uses the rs8 Atari 2600 library' },
+  { re: /\brs8::c64\b/, platforms: ['c64'], reason: 'uses the rs8 C64 library' },
+  { re: /\brs8::atari8\b/, platforms: ['atari8-800', 'atari8-5200'], reason: 'uses the rs8 Atari 8-bit library' },
+  { re: /\brs8::apple2\b/, platforms: ['apple2'], reason: 'uses the rs8 Apple II library' },
+  { re: /\brs8::vic20\b/, platforms: ['vic20'], reason: 'uses the rs8 VIC-20 library' },
+  { re: /\brs8::coco\b/, platforms: ['coco'], reason: 'uses the rs8 Color Computer library' },
+  { re: /\brs8::zx\b/, platforms: ['zx'], reason: 'uses the rs8 ZX Spectrum library' },
 ];
 
 const HEADER_EXTS = ['.h', '.inc', '.i'];
@@ -424,7 +434,7 @@ export function findMainCandidates(platform: string, files: string[], texts: Map
     var r = 0;
     if (/^main\./i.test(basename(f))) r += 4;
     if (/\bmain\s*\(/.test(t)) r += 2;
-    if (/\b(reset|start)\s*:|\.org\s+\$?[fF][fF][fF][aAcC]|\bRESET\b/i.test(t)) r += 1;
+    if (/\b(reset|start)\s*:|\.org\s+\$?[fF][fF][fF][aAcC]|\bRESET\b|@reset\b/i.test(t)) r += 1;
     return r;
   };
   candidates.sort((a, b) => rank(b) - rank(a) || a.localeCompare(b));

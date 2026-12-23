@@ -4,6 +4,7 @@ exports.GG_PRESETS = exports.SMS_PRESETS = exports.SG1000_PRESETS = void 0;
 const sms_1 = require("../machine/sms");
 const baseplatform_1 = require("../common/baseplatform");
 const emu_1 = require("../common/emu");
+const toolselect_1 = require("../common/toolselect");
 // TODO: merge w/ coleco
 exports.SG1000_PRESETS = [
     { id: 'text.c', name: 'Text Mode' },
@@ -20,6 +21,7 @@ exports.SG1000_PRESETS = [
     { id: 'siegegame.c', name: 'Siege Game' },
     { id: 'shoot.c', name: 'Solarian Game' },
     { id: 'climber.c', name: 'Climber Game' },
+    { id: 'hello.bas', name: 'Hello World (CVBasic)', category: 'CVBasic' },
 ];
 const LIB_CV_SMS_PRESETS = [
     { id: 'mode4test.c', name: 'Mode 4 Test' },
@@ -37,26 +39,42 @@ const LIB_CV_SMS_PRESETS = [
 // Solarian hardcodes an SMS mode-4 CRAM palette, so it is not offered on Game Gear.
 exports.SMS_PRESETS = [
     ...LIB_CV_SMS_PRESETS,
+    { id: 'hello.bas', name: 'Hello World (CVBasic)', category: 'CVBasic' },
 ];
 exports.GG_PRESETS = [
     ...LIB_CV_SMS_PRESETS
 ];
 ///
 class SG1000Platform extends baseplatform_1.BaseZ80MachinePlatform {
+    constructor() {
+        super(...arguments);
+        this.getToolForFilename = toolselect_1.getToolForFilename_sms;
+    }
     newMachine() { return new sms_1.SG1000(); }
     getPresets() { return exports.SG1000_PRESETS; }
+    getDefaultExtensions() { return [...super.getDefaultExtensions(), ".bas"]; }
     readAddress(a) { return this.machine.read(a); }
     readVRAMAddress(a) { return this.machine.readVRAMAddress(a); }
 }
 class SMSPlatform extends baseplatform_1.BaseZ80MachinePlatform {
+    constructor() {
+        super(...arguments);
+        this.getToolForFilename = toolselect_1.getToolForFilename_sms;
+    }
     newMachine() { return new sms_1.SMS(); }
     getPresets() { return exports.SMS_PRESETS; }
+    getDefaultExtensions() { return [...super.getDefaultExtensions(), ".bas"]; }
     readAddress(a) { return this.machine.read(a); }
     readVRAMAddress(a) { return this.machine.readVRAMAddress(a); }
 }
 class GameGearPlatform extends baseplatform_1.BaseZ80MachinePlatform {
+    constructor() {
+        super(...arguments);
+        this.getToolForFilename = toolselect_1.getToolForFilename_sms;
+    }
     newMachine() { return new sms_1.GameGear(); }
     getPresets() { return exports.GG_PRESETS; }
+    getDefaultExtensions() { return [...super.getDefaultExtensions(), ".bas"]; }
     readAddress(a) { return this.machine.read(a); }
     readVRAMAddress(a) { return this.machine.readVRAMAddress(a); }
 }

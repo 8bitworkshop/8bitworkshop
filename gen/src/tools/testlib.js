@@ -124,7 +124,9 @@ async function compile(options) {
  */
 async function compileFile(tool, platform, presetPath) {
     await initialize();
-    var code = fs.readFileSync(path.join((0, toolroot_1.toolRoot)(), 'presets', platform, presetPath), 'utf-8');
+    // presets are served from presets/<base platform>/ (see WebPresetsFileSystem), so
+    // a variant like 'apple2.enh' reads the same files as its parent
+    var code = fs.readFileSync(path.join((0, toolroot_1.toolRoot)(), 'presets', (0, util_1.getBasePlatform)(platform), presetPath), 'utf-8');
     return compile({
         tool: tool,
         platform: platform,

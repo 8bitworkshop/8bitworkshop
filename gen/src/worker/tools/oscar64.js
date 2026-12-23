@@ -26,6 +26,8 @@ function getWasiFileAsString(wasi, suffix) {
 async function compileOscar64(step) {
     const errors = [];
     (0, builder_1.gatherFiles)(step, { mainFilePath: "main.c" });
+    // apply //#flag, //#symbol etc. from the source (e.g. `//#flag c -O2`)
+    (0, builder_1.fixParamsWithDefines)(step.path, step.params);
     const destpath = "./" + (step.path || "main.c").replace(/\.[^.]+$/, ".prg");
     if ((0, builder_1.staleFiles)(step, [destpath])) {
         if (!oscar64_fs) {
@@ -42,11 +44,14 @@ async function compileOscar64(step) {
         }
         wasi.addPreopenDirectory("include");
         wasi.addPreopenDirectory(".");
-        // build with source-level debug info and no optimization, so inlined
-        // helpers (e.g. neslib's pal_col/vram_adr) keep their call-site line
-        // info and the editor can show hex offsets for every line. User build
-        // args are appended after this, so -O1/-O2 still override it.
-        let args = ["oscar64", "-O1", "-Oz", "-Op", "-Ox", "-g", "-ii=include", "-o=" + destpath];
+        // build with source-level debug info and -O0, so locals stay in the
+        // debug info (.dbj) and inlined helpers (e.g. neslib's
+        // pal_col/vram_adr) keep their call-site line info. -O1 and up drop
+        // locals (-Os -O2 -O3 even more). -Oz (zero-page globals), -Op
+        // (constant parameters) and -Oo (outliner) shrink the code without
+        // losing any. A project can opt in to more with `//#flag c -O2`
+        // (appended after these, so it overrides).
+        let args = ["oscar64", "-O0", "-Oz", "-Op", "-Oo", "-g", "-ii=include", "-o=" + destpath];
         args.push.apply(args, (0, toolmeta_1.defineArgs)('oscar64', step.params && step.params.define));
         args.push.apply(args, (0, toolmeta_1.defineArgs)('oscar64', step.params && step.params.symbols && step.params.symbols.compiler));
         args.push.apply(args, (0, toolmeta_1.extraArgsFor)('oscar64', step.params && step.params.buildArgs));
@@ -101,6 +106,7 @@ async function compileOscar64(step) {
         // banked targets (NES) emit a Mesen label file (.mlb) instead of a VICE .lbl
         let mlbout = getWasiFileAsString(wasi, prefix + ".mlb") || getWasiFileAsString(wasi, ".mlb");
         let asmout = getWasiFileAsString(wasi, prefix + ".asm") || getWasiFileAsString(wasi, ".asm");
+        let dbjout = getWasiFileAsString(wasi, prefix + ".dbj") || getWasiFileAsString(wasi, ".dbj");
         let segments = [];
         let symbolmap = {};
         let symbolsizes = {};
@@ -130,6 +136,18 @@ async function compileOscar64(step) {
                 text: asmout,
             };
         }
+        let debuginfo = {};
+        if (dbjout) {
+            (0, builder_1.putWorkFile)(prefix + ".dbj", dbjout);
+            try {
+                debuginfo = (0, oscar64parse_1.parseOscar64Dbj)(dbjout);
+            }
+            catch (e) {
+                // the ROM and listing are still usable if the debug JSON is
+                // malformed; don't turn a successful build into a failure
+                console.log('could not parse oscar64 debug info', e);
+            }
+        }
         return {
             output,
             errors,
@@ -137,6 +155,7 @@ async function compileOscar64(step) {
             symbolmap,
             symbolsizes,
             segments,
+            debuginfo,
         };
     }
 }

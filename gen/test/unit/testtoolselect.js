@@ -72,7 +72,7 @@ const emu_1 = require("../../src/common/emu");
     const EXTS = ['.c', '.h', '.s', '.a', '.asm', '.inc', '.ca65', '.dasm', '.acme', '.xa', '.wiz', '.ecs',
         '.cpp', '.cc', '.o64', '.bb', '.bas', '.fb', '.cc2600', '.cc7800', '.c78', '.lnk', '.nesasm',
         '-llvm.c', '.z', '.ns', '.scc', '.sgb', '.xasm', '.lwasm', '.vasm', '.armips', '.v', '.ice',
-        '.dg', '.inf'];
+        '.dg', '.inf', '.uasm'];
     (0, mocha_1.it)('should agree with every platform object', async () => {
         (0, emutarget_1.installNodeMocks)();
         for (const entry of fs.readdirSync('src/platform')) {

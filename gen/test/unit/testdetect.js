@@ -75,6 +75,12 @@ function files(map) {
         assert_1.default.deepStrictEqual(d[0].evidence[0], { file: 'game.c', line: 2, reason: 'includes "neslib.h"', kind: 'code' });
         assert_1.default.strictEqual(d[0].mainFile, 'game.c');
     });
+    (0, mocha_1.it)('finds the Color Computer from the CMOC header', async () => {
+        var d = await (0, detect_1.detectProject)(files({ 'game.c': '#include <cmoc.h>\n#include <coco.h>\nint main() { cls(1); return 0; }\n' }));
+        assert_1.default.strictEqual(d[0].platform, 'coco');
+        assert_1.default.ok((0, detect_1.isClearWinner)(d));
+        assert_1.default.strictEqual(d[0].mainFile, 'game.c');
+    });
     (0, mocha_1.it)('finds the VCS from TIA registers', async () => {
         var d = await (0, detect_1.detectProject)(files({ 'game.dasm': '  processor 6502\n  sta WSYNC\n  sta COLUBK\n' }));
         assert_1.default.strictEqual(d[0].platform, 'vcs');
@@ -85,6 +91,25 @@ function files(map) {
         assert_1.default.strictEqual(d[0].platform, 'atari8-800');
         d = await (0, detect_1.detectProject)(files({ 'game.c': '#include <atari5200.h>\nvoid main() {}\n' }));
         assert_1.default.strictEqual(d[0].platform, 'atari8-5200');
+    });
+    (0, mocha_1.it)('finds a urust platform from the rs8 module a program uses', async () => {
+        for (var [module, platform] of [['nes', 'nes'], ['vcs', 'vcs'], ['c64', 'c64'], ['apple2', 'apple2'], ['vic20', 'vic20'], ['zx', 'zx']]) {
+            var d = await (0, detect_1.detectProject)(files({ 'main.rs': `use rs8::${module}::*;\nfn main() {}\n` }));
+            assert_1.default.strictEqual(d[0].platform, platform, module);
+            assert_1.default.ok((0, detect_1.isClearWinner)(d), module);
+            assert_1.default.strictEqual(d[0].mainFile, 'main.rs', module);
+        }
+        // the Atari 8-bit module serves both machines, so it can't pick one alone
+        var a8 = await (0, detect_1.detectProject)(files({ 'main.rs': 'use rs8::atari8::*;\nfn main() {}\n' }));
+        assert_1.default.deepStrictEqual(a8.map(d => d.platform).sort(), ['atari8-5200', 'atari8-800']);
+    });
+    (0, mocha_1.it)('finds a urust platform from a .uasm program', async () => {
+        var d = await (0, detect_1.detectProject)(files({
+            'game.uasm': 'import rs8::nes\n@reset\nproc start()\n{\n    rts\n}\n',
+        }));
+        assert_1.default.strictEqual(d[0].platform, 'nes');
+        assert_1.default.ok((0, detect_1.isClearWinner)(d));
+        assert_1.default.strictEqual(d[0].mainFile, 'game.uasm');
     });
     (0, mocha_1.it)('prefers the folder name over a shared Atari library header', async () => {
         var map = {

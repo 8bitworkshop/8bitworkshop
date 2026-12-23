@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.findIncludeLinks = findIncludeLinks;
 exports.createIncludeLinkPlugin = createIncludeLinkPlugin;
 const view_1 = require("@codemirror/view");
 // Include link detection — shows a clickable badge on lines with include
@@ -28,45 +29,77 @@ class IncludeLinkWidget extends view_1.WidgetType {
     eq(other) { return this.filename === other.filename && this.system === other.system; }
     ignoreEvent() { return false; }
 }
-function buildIncludeLinkDecorations(view, patterns, handleClick) {
-    const widgets = [];
-    const doc = view.state.doc;
-    const seen = new Set(); // dedupe (line number, filename)
-    for (let { from, to } of view.visibleRanges) {
-        const text = view.state.sliceDoc(from, to);
+/**
+ * Find the include badges for the given document ranges. A single directive
+ * can match several patterns -- urust's `mod foo;` resolves to both foo.rs
+ * and foo/mod.rs -- and gets one badge, not one per pattern, so `mod` lines
+ * no longer show two arrows. When `resolveFile` is given, the candidate it
+ * names is preferred, so the badge links to the file that exists. Pure: no
+ * editor or DOM needed.
+ */
+function findIncludeLinks(doc, ranges, patterns, resolveFile) {
+    // group matches by the directive that produced them: line number + match offset
+    const groups = new Map();
+    for (let { from, to } of ranges) {
+        const text = doc.sliceString(from, to);
         for (let pat of patterns) {
             const p = pat instanceof RegExp ? { re: pat } : pat;
-            p.re.lastIndex = 0; // patterns are shared and global, so rewind first
-            let m;
-            while ((m = p.re.exec(text))) {
-                const matched = m[p.group != null ? p.group : m.length - 1];
-                if (!matched)
-                    continue;
-                // apply any implicit extension (e.g. wiz `import "nes"` -> "nes.wiz"),
-                // same as matchDependencyPatterns() does for build deps
-                const filename = p.suffix ? matched + p.suffix : matched;
-                // place widget at end of the line containing the match
-                const matchEnd = Math.min(from + m.index + m[0].length, doc.length);
+            const add = (filename, keyIndex, endIndex) => {
+                const matchEnd = Math.min(from + endIndex, doc.length);
                 const line = doc.lineAt(matchEnd);
-                const key = line.number + ':' + filename;
-                if (seen.has(key))
-                    continue;
-                seen.add(key);
-                widgets.push(view_1.Decoration.widget({
-                    widget: new IncludeLinkWidget(filename, !!p.system, handleClick),
-                    side: 1,
-                }).range(line.to));
+                const key = line.number + ':' + (from + keyIndex);
+                let group = groups.get(key);
+                if (!group) {
+                    group = { line: line.number, candidates: [] };
+                    groups.set(key, group);
+                }
+                group.candidates.push({ filename, system: !!p.system });
+            };
+            if (p.re) {
+                p.re.lastIndex = 0; // patterns are shared and global, so rewind first
+                let m;
+                while ((m = p.re.exec(text))) {
+                    const matched = m[p.group != null ? p.group : m.length - 1];
+                    if (!matched)
+                        continue;
+                    // let the pattern rewrite the name (urust `rs8::nes::util` ->
+                    // `nes/util`) before any implicit extension (e.g. wiz `import "nes"`
+                    // -> "nes.wiz"), same as matchDependencyPatterns() does for build deps
+                    const name = p.transform ? p.transform(matched, m) : matched;
+                    add(p.suffix ? name + p.suffix : name, m.index, m.index + m[0].length);
+                }
+            }
+            // A scan enumerates what one match cannot (the items of
+            // `use rs8::{io, reset}`); its names are already final paths.
+            if (p.scan) {
+                for (const hit of p.scan(text))
+                    add(hit.name, hit.index, hit.index);
             }
         }
     }
+    const links = [];
+    for (let group of groups.values()) {
+        let chosen = group.candidates[0];
+        if (resolveFile) {
+            chosen = group.candidates.find(c => resolveFile(c.filename)) || chosen;
+        }
+        links.push({ pos: doc.line(group.line).to, filename: chosen.filename, system: chosen.system });
+    }
+    return links;
+}
+function buildIncludeLinkDecorations(state, ranges, patterns, handleClick, resolveFile) {
+    const widgets = findIncludeLinks(state.doc, ranges, patterns, resolveFile).map(link => view_1.Decoration.widget({
+        widget: new IncludeLinkWidget(link.filename, link.system, handleClick),
+        side: 1,
+    }).range(link.pos));
     return view_1.Decoration.set(widgets, true);
 }
-function createIncludeLinkPlugin(getPatterns, onClick) {
+function createIncludeLinkPlugin(getPatterns, onClick, resolveFile) {
     function build(view) {
         const patterns = getPatterns();
         if (!patterns || !patterns.length)
             return view_1.Decoration.none;
-        return buildIncludeLinkDecorations(view, patterns, onClick);
+        return buildIncludeLinkDecorations(view.state, view.visibleRanges, patterns, onClick, resolveFile);
     }
     return view_1.ViewPlugin.fromClass(class {
         constructor(view) {

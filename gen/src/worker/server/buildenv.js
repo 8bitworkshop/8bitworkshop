@@ -30,7 +30,7 @@ const LLVM_MOS_TOOL = {
         debug: {
             binpath: 'llvm-mos/bin',
             command: 'llvm-objdump',
-            args: ['-l', '-t', '$WORKDIR/a.out.elf', '>$WORKDIR/debug.out']
+            args: ['-l', '-t', '$WORKDIR/a.out.elf'] // stdout goes to processDebugInfo()
         },
         c64: {
             command: 'mos-c64-clang',
@@ -137,6 +137,14 @@ async function oscar64ProcessOutput(step, outpath) {
             text: txt,
         };
     }
+    // parse .dbj for source-level variables
+    try {
+        let txt = await fs_1.default.promises.readFile(prefix_path + '.dbj', { encoding: 'utf-8' });
+        debuginfo = (0, oscar64parse_1.parseOscar64Dbj)(txt);
+    }
+    catch (e) {
+        // -g writes it, but an old toolchain or a failed compile may not
+    }
     return { output, listings, symbolmap, symbolsizes, segments, debuginfo };
 }
 function findBestTool(step) {
@@ -154,6 +162,12 @@ exports.TOOLS = [
     Object.assign({}, LLVM_MOS_TOOL, { version: 'latest' }),
     Object.assign({}, OSCAR64_TOOL, { version: 'latest' }),
 ];
+// File names come from the client, and must stay inside the session directory.
+function checkFilename(name) {
+    if (typeof name !== 'string' || !name || name === '.' || name === '..' || name.match(/[\\\/\0]/)) {
+        throw new Error(`Invalid file path: ${name}`);
+    }
+}
 class ServerBuildEnv {
     constructor(rootdir, sessionID, tool) {
         this.rootdir = path_1.default.resolve(rootdir);
@@ -171,9 +185,7 @@ class ServerBuildEnv {
     }
     async addFileUpdate(file) {
         // make sure file.path contains no path components
-        if (file.path.match(/[\\\/]/)) {
-            throw new Error(`Invalid file path: ${file.path}`);
-        }
+        checkFilename(file.path);
         let data = file.data;
         if (typeof data === 'string' && data.startsWith('data:base64,')) {
             // convert data URL to base64
@@ -211,6 +223,7 @@ class ServerBuildEnv {
         let infiles = [];
         for (let i = 0; i < step.files.length; i++) {
             let f = step.files[i];
+            checkFilename(f);
             for (let ext of this.tool.extensions) {
                 if (f.endsWith(ext)) {
                     infiles.push(path_1.default.join(this.sessionDir, f));
@@ -229,9 +242,8 @@ class ServerBuildEnv {
         }
         console.log(`Running: ${command} ${args.join(' ')}`);
         // spawn after setting PATH env var
-        // TODO
+        // never use a shell here: args contain file names sent by the client
         let childProcess = (0, child_process_1.spawn)(command, args, {
-            shell: true,
             cwd: this.rootdir,
             env: {
                 PATH: path_1.default.join(this.rootdir, config.binpath)
@@ -239,18 +251,21 @@ class ServerBuildEnv {
         });
         let outputData = '';
         let errorData = '';
-        // TODO?
+        childProcess.stdout.setEncoding('utf8');
+        childProcess.stderr.setEncoding('utf8');
         childProcess.stdout.on('data', (data) => {
-            outputData += data.toString();
+            outputData += data;
         });
         childProcess.stderr.on('data', (data) => {
-            errorData += data.toString();
+            errorData += data;
         });
         return new Promise((resolve, reject) => {
+            // e.g. the tool isn't installed
+            childProcess.on('error', reject);
             childProcess.on('close', async (code) => {
                 if (code === 0) {
                     if (platform === 'debug') {
-                        resolve(this.processDebugInfo(step));
+                        resolve(this.processDebugInfo(outputData));
                     }
                     else {
                         resolve(this.tool.processOutput(step, outfile));
@@ -273,9 +288,7 @@ class ServerBuildEnv {
         let output = await fs_1.default.promises.readFile(outfile, { encoding: 'base64' });
         return { output };
     }
-    async processDebugInfo(step) {
-        let dbgfile = path_1.default.join(this.sessionDir, 'debug.out');
-        let dbglist = (await fs_1.default.promises.readFile(dbgfile)).toString();
+    async processDebugInfo(dbglist) {
         let { listings, symbolmap, segments } = (0, clang_1.parseObjDump)(dbglist);
         return { output: [], listings, symbolmap, segments };
     }

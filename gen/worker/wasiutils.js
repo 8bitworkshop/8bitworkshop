@@ -20,10 +20,12 @@ const listingutils_1 = require("./listingutils");
 const wasmutils_1 = require("./wasmutils");
 function loadBlobSync(path) {
     var xhr = new XMLHttpRequest();
-    xhr.responseType = 'blob';
-    xhr.open("GET", path, false); // synchronous request
+    // arraybuffer, not blob: Firefox hangs on a synchronous XHR with
+    // responseType='blob' for responses of 1MB or more (see wasmutils.makeBlob)
+    xhr.responseType = 'arraybuffer';
+    xhr.open("GET", (0, builder_1.cacheBust)(path), false); // synchronous request
     xhr.send(null);
-    return xhr.response;
+    return (0, wasmutils_1.makeBlob)(xhr.response);
 }
 async function unzipWASIFilesystem(zipdata, rootPath = "./") {
     // In the Node.js test env, the XMLHttpRequest shim returns a custom Blob

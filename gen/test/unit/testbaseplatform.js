@@ -391,6 +391,10 @@ const baseplatform_1 = require("../../src/common/baseplatform");
 });
 (0, mocha_1.describe)('BaseDebugPlatform', function () {
     class TestDebugPlatform extends baseplatform_1.BaseDebugPlatform {
+        constructor() {
+            super(...arguments);
+            this.mem = {};
+        }
         loadState(state) { }
         saveState() { return { c: { PC: 0 } }; }
         pause() { }
@@ -400,6 +404,7 @@ const baseplatform_1 = require("../../src/common/baseplatform");
         getSP() { return 0x100; }
         getPC() { return 0x1000; }
         isStable() { return true; }
+        readAddress(addr) { return this.mem[addr] || 0; }
     }
     (0, mocha_1.it)('should manage breakpoints', function () {
         const platform = new TestDebugPlatform();
@@ -432,6 +437,28 @@ const baseplatform_1 = require("../../src/common/baseplatform");
         assert_1.default.ok(!platform.wasBreakpointHit());
         platform.debugBreakState = { c: { PC: 0 } };
         assert_1.default.ok(platform.wasBreakpointHit());
+    });
+    (0, mocha_1.it)('should show source locals and globals in the debug tree', function () {
+        const platform = new TestDebugPlatform();
+        platform.mem[0x20] = 0x78;
+        platform.mem[0x21] = 0x56;
+        platform.mem[0x30] = 0x34;
+        platform.mem[0x31] = 0x12;
+        platform.debugSymbols = new baseplatform_1.DebugSymbols({ main: 0x1000, hiscore: 0x20 }, {
+            extra: 'kept',
+            sourceVariables: [
+                { name: 'score', type: 'u16', size: 2, function: 'main', addr: 0x30, range: [0x1000, 0x1010] },
+            ],
+            globalVariables: [
+                { name: 'hiscore', type: 'u16', size: 2, addr: 0x20, ram: true, mutable: true },
+                { name: 'PALETTE', type: '[u8; 3]', size: 3, addr: 0x40, ram: false, mutable: false },
+            ],
+        });
+        const tree = platform.getDebugTree();
+        assert_1.default.deepStrictEqual(tree.debuginfo, { extra: 'kept' });
+        assert_1.default.deepStrictEqual(tree.Locals.$$(), { 'score:u16': '$1234 (4660)' });
+        assert_1.default.deepStrictEqual(tree.Globals.$$(), { 'hiscore:u16': '$5678 (22136)' });
+        assert_1.default.strictEqual(platform.inspect('hiscore'), 'hiscore: u16 = $5678 (22136)');
     });
 });
 (0, mocha_1.describe)('Base6502Platform', function () {

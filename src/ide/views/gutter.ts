@@ -1,9 +1,8 @@
 import { RangeSet, StateEffect, StateField } from "@codemirror/state";
 import { gutter, GutterMarker } from "@codemirror/view";
-import { hex } from "../../common/util";
 import { canUseBreakpoints } from "../breakpoints";
 
-const setOffset = StateEffect.define<Map<number, number>>();
+const setOffset = StateEffect.define<Map<number, string>>();
 const setBytes = StateEffect.define<Map<number, string>>();
 const setClock = StateEffect.define<Map<number, string>>();
 // clicking the gutter only *requests* a toggle; the breakpoint store
@@ -11,13 +10,17 @@ const setClock = StateEffect.define<Map<number, string>>();
 const requestToggleBreakpoint = StateEffect.define<number>();
 const setAllBreakpoints = StateEffect.define<{ line: number, enabled: boolean }[]>();
 /** the message for a line; a warning is marked differently but doesn't fail the build */
-export interface ErrorInfo { msg: string, warning?: boolean }
+export interface ErrorInfo {
+    msg: string, warning?: boolean,
+    /** the tool's `= help:` lines and help-page topic, if it gave any */
+    help?: string[], topic?: string
+}
 
 const setErrors = StateEffect.define<Map<number, ErrorInfo>>();
 const setCurrentPc = StateEffect.define<number | null>();
 const runToLineEffect = StateEffect.define<number>();
 
-const showErrorMessage = StateEffect.define<{ line: number, msg: string, warning?: boolean, toggle?: boolean } | null>();
+const showErrorMessage = StateEffect.define<{ line: number, msg: string, warning?: boolean, help?: string[], topic?: string, toggle?: boolean } | null>();
 
 const offsetField = StateField.define<RangeSet<GutterMarker>>({
     create() { return RangeSet.empty; },
@@ -30,7 +33,7 @@ const offsetField = StateField.define<RangeSet<GutterMarker>>({
                 for (let [line, val] of map.entries()) {
                     if (line >= 1 && line <= tr.state.doc.lines) {
                         const pos = tr.state.doc.line(line).from;
-                        ranges.push(new OffsetMarker(hex(val, 4)).range(pos));
+                        ranges.push(new OffsetMarker(val).range(pos));
                     }
                 }
                 value = RangeSet.of(ranges, true);
@@ -114,7 +117,7 @@ const errorField = StateField.define<RangeSet<GutterMarker>>({
                 for (let [line, info] of map.entries()) {
                     if (line >= 1 && line <= tr.state.doc.lines) {
                         const pos = tr.state.doc.line(line).from;
-                        ranges.push(new ErrorMarker(line, info.msg, info.warning).range(pos));
+                        ranges.push(new ErrorMarker(line, info.msg, info.warning, info.help, info.topic).range(pos));
                     }
                 }
                 value = RangeSet.of(ranges, true);
@@ -194,16 +197,20 @@ const BREAKPOINT_MARKER = new BreakpointMarker(true);
 const DISABLED_BREAKPOINT_MARKER = new BreakpointMarker(false);
 
 class ErrorMarker extends GutterMarker {
-    constructor(readonly line: number, readonly msg: string, readonly warning?: boolean) { super(); }
+    constructor(readonly line: number, readonly msg: string, readonly warning?: boolean,
+        readonly help?: string[], readonly topic?: string) { super(); }
 
     toDOM() {
         const span = document.createElement("span");
         span.className = this.warning ? "gutter-warning" : "gutter-error";
         span.innerHTML = this.warning ? "⚠" : "ⓧ";
-        span.title = this.msg;
+        span.title = [this.msg, ...(this.help || []).map((h) => "= help: " + h)].join("\n");
         return span;
     }
-    eq(other: ErrorMarker) { return this.line == other.line && this.msg == other.msg && this.warning == other.warning; }
+    eq(other: ErrorMarker) {
+        return this.line == other.line && this.msg == other.msg && this.warning == other.warning
+            && this.topic == other.topic && this.help === other.help;
+    }
 }
 
 const CURRENT_PC_PLACEHOLDER_MARKER = new class extends GutterMarker {
@@ -260,28 +267,39 @@ const statusGutter = gutter({
         return otherMarkers.length === 0 ? BREAKPOINT_PLACEHOLDER_MARKER : null;
     },
     markers: v => {
-        const errorMarkers = v.state.field(errorField);
-        if (errorMarkers.size > 0) {
-            return errorMarkers;
-        }
-        return v.state.field(breakpointField);
+        const errors = v.state.field(errorField);
+        const breakpoints = v.state.field(breakpointField);
+        // Show both: a warning/error must not hide the breakpoints (or make
+        // them impossible to toggle), and toggling a breakpoint must not
+        // discard the build's warnings.
+        if (errors.size == 0) return breakpoints;
+        if (breakpoints.size == 0) return errors;
+        return RangeSet.join([errors, breakpoints]);
     },
     initialSpacer: () => new ErrorMarker(0, "ⓧ"), // "ⓧ" is wider than "●".
     domEventHandlers: {
-        click(view, line) {
+        click(view, line, event) {
+            const target = event.target as HTMLElement;
             const errorMarkers = view.state.field(errorField);
-            if (errorMarkers.size > 0) {
+            // Clicking the diagnostic icon shows its message; anywhere else in
+            // the status gutter toggles a breakpoint (even when this file has
+            // errors/warnings elsewhere).
+            if (target && target.closest && target.closest(".gutter-error, .gutter-warning")) {
                 const pos = line.from;
                 let msg = "";
                 let warning = false;
+                let help: string[] | undefined;
+                let topic: string | undefined;
                 errorMarkers.between(pos, pos, (from, to, marker: ErrorMarker) => {
                     msg = marker.msg;
                     warning = marker.warning === true;
+                    help = marker.help;
+                    topic = marker.topic;
                 });
                 if (msg) {
                     const lineNum = view.state.doc.lineAt(line.from).number;
                     view.dispatch({
-                        effects: showErrorMessage.of({ line: lineNum, msg, warning, toggle: true })
+                        effects: showErrorMessage.of({ line: lineNum, msg, warning, help, topic, toggle: true })
                     });
                 }
             } else if (canUseBreakpoints()) {

@@ -50,6 +50,8 @@ const JSNES_PRESETS = [
     { id: 'hello.cpp', name: 'Hello Oscar64', category: 'Oscar64' },
     { id: 'chase/game.c', name: 'Shiru\'s Chase Game', category: 'Other' },
     { id: 'hello.wiz', name: 'Hello (Wiz)' },
+    { id: 'hello.bas', name: 'Hello World (CVBasic)', category: 'CVBasic' },
+    { id: 'happy_face.bas', name: 'Bouncing Face (CVBasic)' },
 ];
 /// JSNES
 const JSNES_KEYCODE_MAP = (0, emu_1.makeKeycodeMap)([
@@ -336,7 +338,7 @@ class JSNESPlatform extends baseplatform_1.Base6502Platform {
     getOriginPC() {
         return (this.readAddress(0xfffa) | (this.readAddress(0xfffb) << 8)) & 0xffff;
     }
-    getDefaultExtensions() { return [...super.getDefaultExtensions(), ".nesasm"]; }
+    getDefaultExtensions() { return [...super.getDefaultExtensions(), ".nesasm", ".bas"]; }
     getROMExtension() { return ".nes"; }
     reset() {
         //this.nes.cpu.reset(); // doesn't work right, crashes
@@ -608,7 +610,7 @@ class NESMAMEPlatform extends mameplatform_1.BaseMAME6502Platform {
         }
     }
     getPresets() { return JSNES_PRESETS; }
-    getDefaultExtensions() { return [".c", ".cpp", ".acme", ".xa", ".ca65", ".dasm", ".ecs", ".wiz"]; }
+    getDefaultExtensions() { return [".c", ".cpp", ".acme", ".xa", ".ca65", ".dasm", ".ecs", ".wiz", ".bas"]; }
 }
 ///
 emu_1.PLATFORMS['nes'] = JSNESPlatform;

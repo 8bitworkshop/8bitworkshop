@@ -9,6 +9,7 @@ exports.getFolderForPath = getFolderForPath;
 exports.getFilenamePrefix = getFilenamePrefix;
 exports.hex = hex;
 exports.tobin = tobin;
+exports.formatClocks = formatClocks;
 exports.toradix = toradix;
 exports.arrayCompare = arrayCompare;
 exports.invertMap = invertMap;
@@ -46,12 +47,14 @@ exports.decodeQueryString = decodeQueryString;
 exports.parseBool = parseBool;
 exports.parseXMLPoorly = parseXMLPoorly;
 exports.escapeHTML = escapeHTML;
+exports.plainTextToHTML = plainTextToHTML;
 exports.findIntegerFactors = findIntegerFactors;
 exports.coerceToArray = coerceToArray;
 exports.replaceAll = replaceAll;
 exports.isProductionHost = isProductionHost;
 exports.lastAtOrBefore = lastAtOrBefore;
-exports.getCookie = getCookie;
+exports.isSameOriginMessage = isSameOriginMessage;
+exports.canSaveRecording = canSaveRecording;
 function lpad(s, n) {
     s += ''; // convert to string
     while (s.length < n)
@@ -94,6 +97,24 @@ function tobin(v, nd) {
         nd = 8;
     return toradix(v, nd, 2);
 }
+/** A clock count, abbreviated to three significant digits: 921, 12.3K, 80.1M. */
+function formatClocks(n) {
+    if (n < 1000)
+        return String(Math.round(n));
+    const suffixes = ['K', 'M', 'G', 'T'];
+    let v = n, i = -1;
+    while (v >= 1000 && i < suffixes.length - 1) {
+        v /= 1000;
+        i++;
+    }
+    let s = v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : v.toFixed(0);
+    // rounding can carry into the next unit: 999.6K -> 1000K
+    if (s == '1000')
+        return i < suffixes.length - 1 ? '1' + suffixes[i + 1] : s + suffixes[i];
+    if (s.indexOf('.') >= 0)
+        s = s.replace(/\.?0+$/, '');
+    return s + suffixes[i];
+}
 function toradix(v, nd, radix) {
     try {
         var s = v.toString(radix).toUpperCase();
@@ -129,6 +150,7 @@ function invertMap(m) {
     }
     return r;
 }
+/** Mark the words of `s2` that differ from `s1`. Takes plain text, returns HTML (escaped). */
 function highlightDifferences(s1, s2) {
     var split1 = s1.split(/(\S+\s+)/).filter(function (n) { return n; });
     var split2 = s2.split(/(\S+\s+)/).filter(function (n) { return n; });
@@ -142,15 +164,16 @@ function highlightDifferences(s1, s2) {
             while (i < s1.length && split1[i].indexOf("\n") < 0)
                 i++;
         }
+        var html = escapeHTML(w2);
         if (w1 != w2) {
-            w2 = '<span class="hilite">' + w2 + '</span>';
+            html = '<span class="hilite">' + html + '</span>';
         }
-        result += w2;
+        result += html;
         i++;
         j++;
     }
     while (j < split2.length) {
-        result += split2[j++];
+        result += escapeHTML(split2[j++]);
     }
     return result;
 }
@@ -606,7 +629,9 @@ function loadScriptTag(scriptfn) {
     });
 }
 let scriptLoader = loadScriptTag;
-/** Load a script into the global scope. Headless hosts replace the loader (see setScriptLoader). */
+/**
+ * Load a script into the global scope. Headless hosts replace the loader (see setScriptLoader).
+ */
 function loadScript(scriptfn) {
     return scriptLoader(scriptfn);
 }
@@ -772,6 +797,10 @@ function parseXMLPoorly(s, openfn, closefn) {
 function escapeHTML(s) {
     return s.replace(/[&]/g, '&amp;').replace(/[<]/g, '&lt;').replace(/[>]/g, '&gt;');
 }
+/** Show plain text (e.g. a message with URLs or filenames in it) as HTML: escaped, newlines as <br>. */
+function plainTextToHTML(s) {
+    return escapeHTML(s + '').replace(/\n/g, '<br>');
+}
 // lame factorization for displaying bitmaps
 // returns a > b such that a * b == x (or higher), a >= mina, b >= minb
 function findIntegerFactors(x, mina, minb, aspect) {
@@ -861,16 +890,17 @@ function lastAtOrBefore(sorted, x) {
     }
     return best;
 }
-function getCookie(name) {
-    var nameEQ = name + "=";
-    var ca = document.cookie.split(';');
-    for (var i = 0; i < ca.length; i++) {
-        var c = ca[i];
-        while (c.charAt(0) == ' ')
-            c = c.substring(1, c.length);
-        if (c.indexOf(nameEQ) == 0)
-            return c.substring(nameEQ.length, c.length);
-    }
-    return null;
+/**
+ * True if a postMessage from `origin` may be trusted as coming from our own
+ * site (`selfOrigin`, i.e. window.location.origin). Opaque origins ("null",
+ * from sandboxed iframes, data: URLs, file://) never match, since any page
+ * can produce one.
+ */
+function isSameOriginMessage(origin, selfOrigin) {
+    return !!origin && origin !== 'null' && origin === selfOrigin;
+}
+/** True if a recording from `origin` may be downloaded under `filename`. */
+function canSaveRecording(origin, filename, selfOrigin) {
+    return !!filename && isSameOriginMessage(origin, selfOrigin);
 }
 //# sourceMappingURL=util.js.map

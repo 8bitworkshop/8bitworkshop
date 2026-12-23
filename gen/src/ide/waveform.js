@@ -1,7 +1,4 @@
 "use strict";
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SplitWaveformScope = exports.WaveformView = void 0;
 const toolbar_1 = require("./toolbar");
@@ -10,7 +7,7 @@ const helptopics_1 = require("./helptopics");
 const vlist_1 = require("../common/vlist");
 const waveformcore_1 = require("../common/waveformcore");
 const Split = require("split.js");
-const dompurify_1 = __importDefault(require("dompurify"));
+const util_1 = require("../common/util");
 // The IDE's waveform view: jQuery DOM and a toolbar over WaveformCore.
 class WaveformView extends waveformcore_1.WaveformCore {
     constructor(parent, wfp) {
@@ -146,7 +143,7 @@ class WaveformView extends waveformcore_1.WaveformCore {
             bootbox.prompt({
                 value: oldValue + "",
                 inputType: "number",
-                title: `Enter new value for "${dompurify_1.default.sanitize(meta.label)}" (${min} to ${max}):`,
+                title: `Enter new value for "${(0, util_1.escapeHTML)(meta.label)}" (${min} to ${max}):`,
                 callback: (result) => resolve(result != null ? parseInt(result) : null),
             });
         });

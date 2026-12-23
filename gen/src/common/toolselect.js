@@ -4,8 +4,12 @@
 // extension all use. Keep this module free of emulator imports so build-only
 // code can use it without pulling in CPU cores.
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.isUrustSource = isUrustSource;
 exports.getToolForFilename_6502 = getToolForFilename_6502;
 exports.getToolForFilename_z80 = getToolForFilename_z80;
+exports.getToolForFilename_coleco = getToolForFilename_coleco;
+exports.getToolForFilename_msx = getToolForFilename_msx;
+exports.getToolForFilename_sms = getToolForFilename_sms;
 exports.getToolForFilename_6809 = getToolForFilename_6809;
 exports.getToolForFilename_arm32 = getToolForFilename_arm32;
 exports.getToolForFilename_vcs = getToolForFilename_vcs;
@@ -21,6 +25,10 @@ exports.getToolForFilename_basic = getToolForFilename_basic;
 exports.getToolSelector = getToolSelector;
 exports.getToolForPlatform = getToolForPlatform;
 const util_1 = require("./util");
+/** True for urust source: Rust (`.rs`) or its `.uasm` assembly front end. */
+function isUrustSource(fn) {
+    return fn.endsWith(".rs") || fn.endsWith(".uasm");
+}
 ////// per architecture
 function getToolForFilename_6502(fn) {
     if (fn.endsWith("-llvm.c"))
@@ -53,6 +61,8 @@ function getToolForFilename_6502(fn) {
         return "oscar64";
     if (fn.endsWith(".o64"))
         return "oscar64";
+    if (isUrustSource(fn))
+        return "urust";
     return "dasm"; // .a
 }
 function getToolForFilename_z80(fn) {
@@ -72,7 +82,24 @@ function getToolForFilename_z80(fn) {
         return "zmac";
     if (fn.endsWith(".wiz"))
         return "wiz";
+    if (isUrustSource(fn))
+        return "urust";
     return "zmac";
+}
+// CVBasic is a portable BASIC: the same .bas source builds for Colecovision,
+// MSX, SG-1000/MSM and NES, so each of those platforms sends .bas to it while
+// its other extensions keep their usual tools.
+function withCVBasic(sel) {
+    return (fn) => fn.endsWith(".bas") ? "cvbasic" : sel(fn);
+}
+function getToolForFilename_coleco(fn) {
+    return withCVBasic(getToolForFilename_z80)(fn);
+}
+function getToolForFilename_msx(fn) {
+    return withCVBasic(getToolForFilename_z80)(fn);
+}
+function getToolForFilename_sms(fn) {
+    return withCVBasic(getToolForFilename_z80)(fn);
 }
 function getToolForFilename_6809(fn) {
     if (fn.endsWith(".c"))
@@ -83,6 +110,8 @@ function getToolForFilename_6809(fn) {
         return "xasm6809";
     if (fn.endsWith(".lwasm"))
         return "lwasm";
+    if (isUrustSource(fn))
+        return "urust";
     return "cmoc";
 }
 function getToolForFilename_arm32(fn) {
@@ -94,6 +123,7 @@ function getToolForFilename_arm32(fn) {
     return "armtcc";
 }
 ////// per platform
+// TODO: merge with getToolForFilename_6502?
 function getToolForFilename_vcs(fn) {
     if (fn.endsWith(".cc2600"))
         return "cc2600";
@@ -113,6 +143,8 @@ function getToolForFilename_vcs(fn) {
     //if (fn.endsWith(".h")) return "cc65";
     if (fn.endsWith(".ecs"))
         return "ecs";
+    if (isUrustSource(fn))
+        return "urust";
     return "dasm";
 }
 function getToolForFilename_atari7800(fn) {
@@ -136,6 +168,8 @@ function getToolForFilename_nes(fn) {
     //if (fn.endsWith(".asm")) return "ca65"; // .asm uses ca65
     if (fn.endsWith(".nesasm"))
         return "nesasm";
+    if (fn.endsWith(".bas"))
+        return "cvbasic";
     return getToolForFilename_6502(fn);
 }
 function getToolForFilename_channelf(fn) {
@@ -183,15 +217,15 @@ const PLATFORM_TOOLS = {
     'vector-z80color': getToolForFilename_z80,
     'williams-z80': getToolForFilename_z80,
     'astrocade': getToolForFilename_z80,
-    'coleco': getToolForFilename_z80,
+    'coleco': getToolForFilename_coleco,
     'cpc': getToolForFilename_z80,
     'galaxian': getToolForFilename_z80,
     'gb': getToolForFilename_z80,
     'mcr': getToolForFilename_z80,
-    'msx': getToolForFilename_z80,
+    'msx': getToolForFilename_msx,
     'mw8080bw': getToolForFilename_z80,
     'pacman': getToolForFilename_z80,
-    'sms': getToolForFilename_z80,
+    'sms': getToolForFilename_sms,
     'sound_konami': getToolForFilename_z80,
     'sound_williams': getToolForFilename_z80,
     'vicdual': getToolForFilename_z80,
@@ -199,6 +233,7 @@ const PLATFORM_TOOLS = {
     // 6809
     'williams': getToolForFilename_6809,
     'vectrex': getToolForFilename_6809,
+    'coco': getToolForFilename_6809,
     // other
     'arm32': getToolForFilename_arm32,
     'channelf': getToolForFilename_channelf,

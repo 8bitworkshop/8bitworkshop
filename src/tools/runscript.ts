@@ -9,6 +9,7 @@
 import { KeyFlags } from '../common/emu';
 import type { InsnKind } from '../common/callgraph';
 import { CallProfiler } from '../common/callprofile';
+import { symbolizeOperand } from '../common/sourcevars';
 import { ProbeFlags, ProbeRecorder } from '../common/probe';
 import { hex } from '../common/util';
 import { treeChildren } from '../common/debugtree';
@@ -51,6 +52,7 @@ export const RUN_SCRIPT_HELP = [
   '  pc [N]                      - print PC + disassembly of N instructions',
   '  analyze                     - run the CPU timing analyzer from the reset vector',
   '  info                        - platform/machine debug info',
+  '  tree [PATH]                 - debug tree entries under PATH (nodes separated by dots)',
   '  paddle X Y [BUTTONS]        - move the paddle to X,Y (0-255); BUTTONS is a list of 0/1, like 1 0 0',
   '  signals [PATH]              - HDL signals under PATH (modules separated by dots; default the top)',
   '  vcd FILE [MAXMB] | vcd off  - record every clock\'s signal changes to a VCD file; .gz compresses; stops at MAXMB (default 1024, 0 = no limit); 8bws only',
@@ -259,7 +261,8 @@ export class RunScript {
     let bytes = '';
     if (d) for (let b = 0; b < d.nbytes; b++) bytes += hex(this.target.read(addr + b)) + ' ';
     const label = this.addr2symbol[addr] ? `${this.addr2symbol[addr]}:\n` : '';
-    let line = `${label}  $${hex(addr, 4)}  ${bytes.padEnd(12)} ${(d ? d.line : '???').padEnd(20)}`;
+    const text = d ? (d.isaddr ? symbolizeOperand(d.line, addr, this.target.platform.debugSymbols) : d.line) : '???';
+    let line = `${label}  $${hex(addr, 4)}  ${bytes.padEnd(12)} ${text.padEnd(20)}`;
     if (withRegs) line += ' ' + formatRegs(this.target.getCPUState());
     return line.replace(/\s+$/, '');
   }
@@ -574,6 +577,17 @@ export class RunScript {
     for (const e of treeChildren(root, path)) this.out(`${e.name}${e.expandable ? '/' : ''} ${e.value}\n`);
   }
 
+  cmdTree(tokens: string[]) {
+    this.target.settle();
+    const root = this.target.getDebugTree();
+    if (!root) throw new Error(`'${this.target.id}' has no debug tree`);
+    const path = tokens[1] ? tokens[1].split('.') : [];
+    for (const e of treeChildren(root, path)) {
+      const name = e.name + (e.expandable ? '/' : '');
+      this.out(`${name}${e.value ? ' ' + e.value : ''}\n`);
+    }
+  }
+
   cmdPNG(tokens: string[]) {
     if (!tokens[1]) throw new Error('usage: png FILE');
     if (!this.writeFrame) throw new Error("'png' is not available here");
@@ -651,6 +665,7 @@ const COMMANDS: { [name: string]: Command } = {
   'pc': RunScript.prototype.cmdPC,
   'analyze': RunScript.prototype.cmdAnalyze,
   'info': RunScript.prototype.cmdInfo,
+  'tree': RunScript.prototype.cmdTree,
   'signals': RunScript.prototype.cmdSignals,
   'png': RunScript.prototype.cmdPNG,
   'capture': RunScript.prototype.cmdCapture,

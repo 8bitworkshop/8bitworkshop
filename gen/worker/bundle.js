@@ -63,9 +63,9 @@
 
   // node_modules/jszip/dist/jszip.min.js
   var require_jszip_min = __commonJS({
-    "node_modules/jszip/dist/jszip.min.js"(exports2, module) {
+    "node_modules/jszip/dist/jszip.min.js"(exports, module) {
       !(function(e) {
-        if ("object" == typeof exports2 && "undefined" != typeof module) module.exports = e();
+        if ("object" == typeof exports && "undefined" != typeof module) module.exports = e();
         else if ("function" == typeof define && define.amd) define([], e);
         else {
           ("undefined" != typeof window ? window : "undefined" != typeof global ? global : "undefined" != typeof self ? self : this).JSZip = e();
@@ -2546,10 +2546,77 @@
     return top;
   }
 
+  // src/common/urustmods.ts
+  var URUST_RS8_MODULES = [
+    "apple2",
+    "atari5200",
+    "atari7800",
+    "atari8",
+    "bcd",
+    "beeper",
+    "c64",
+    "cbm",
+    "coco",
+    "coleco",
+    "conio",
+    "console",
+    "containers",
+    "far",
+    "fixed",
+    "font",
+    "gb",
+    "gfx",
+    "host",
+    "input",
+    "io",
+    "joy",
+    "key",
+    "lz",
+    "math",
+    "mem",
+    "msx",
+    "nes",
+    "notes",
+    "palette",
+    "psg",
+    "rand",
+    "serial",
+    "sort",
+    "text",
+    "tms9918",
+    "tone",
+    "vcs",
+    "vic20",
+    "zx"
+  ];
+  var URUST_RS8_CHILDREN = {
+    apple2: ["console", "input", "tone", "util"],
+    atari5200: ["input", "pokey", "tone"],
+    atari7800: ["pokey", "tone"],
+    atari8: ["console", "gfx", "input", "pokey", "tone", "util"],
+    c64: ["console", "input", "tone", "util"],
+    cbm: ["console", "input", "regs"],
+    coco: ["console", "input", "util"],
+    coleco: ["input", "tone"],
+    gb: ["tone", "util"],
+    gfx: ["geom", "surface"],
+    host: ["console", "input", "tone"],
+    msx: ["input", "tone"],
+    nes: ["console", "input", "tone", "util"],
+    psg: ["ay8910", "sn76489"],
+    tms9918: ["console"],
+    vcs: ["util"],
+    vic20: ["console", "input", "tone", "util"],
+    zx: ["console", "input", "tone"]
+  };
+
   // src/common/toolmeta.ts
+  var SHARED_RESOURCE_PATTERNS = [
+    /^\s*([;']|[/][/])#(resource)\s+"(.+?)"/gm
+  ];
   var SHARED_INCLUDE_PATTERNS = [
     /^\s*[.#%]?(include|incbin|embed)\s+"(.+?)"/gmi,
-    /^\s*([;']|[/][/])#(resource)\s+"(.+?)"/gm
+    ...SHARED_RESOURCE_PATTERNS
   ];
   var DASM_INCLUDE_PATTERNS = [
     ...SHARED_INCLUDE_PATTERNS,
@@ -2584,6 +2651,93 @@
   var DIALOG_INCLUDE_PATTERNS = [
     /^\s*%%\s*#include\s+"(.+?)"/gm
   ];
+  var URUST_MOD_PATTERN = /^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/gm;
+  var URUST_IMPORT_PATTERN = /^\s*import\s+(?!rs8\b)([A-Za-z_][A-Za-z0-9_]*)(?:\s*::.*?)?\s*(?:;.*)?$/gm;
+  var URUST_RS8_MODULE_PATTERN = new RegExp(
+    `\\brs8::(${URUST_RS8_MODULES.join("|")})(?:::([A-Za-z_][A-Za-z0-9_]*))?\\b`,
+    "g"
+  );
+  var URUST_RS8_MODULE = {
+    re: URUST_RS8_MODULE_PATTERN,
+    group: 1,
+    suffix: ".rs",
+    transform: (name, m) => {
+      const child = m[2];
+      return child && (URUST_RS8_CHILDREN[name] || []).includes(child) ? name + "/" + child : name;
+    }
+  };
+  function scanRs8UseGroups(text) {
+    const out = [];
+    const opener = /\brs8::\s*\{/g;
+    let m;
+    while (m = opener.exec(text)) {
+      const open = m.index + m[0].length - 1;
+      const end = scanRs8Group(text, open + 1, [], out);
+      opener.lastIndex = Math.max(opener.lastIndex, end);
+    }
+    return out;
+  }
+  function scanRs8Group(text, i, prefix, out) {
+    let segs = [];
+    let start = i;
+    const emit = () => {
+      const path = prefix.concat(segs);
+      segs = [];
+      const module = path[0];
+      const child = path[1];
+      if (!module || !URUST_RS8_MODULES.includes(module)) return;
+      const known = child && (URUST_RS8_CHILDREN[module] || []).includes(child);
+      out.push({ index: start, name: known ? module + "/" + child + ".rs" : module + ".rs" });
+    };
+    while (i < text.length) {
+      const c = text[i];
+      if (c === ",") {
+        emit();
+        i++;
+        start = i;
+        continue;
+      }
+      if (c === "}") {
+        emit();
+        return i + 1;
+      }
+      if (c === "{") {
+        i = scanRs8Group(text, i + 1, prefix.concat(segs), out);
+        segs = [];
+        start = i;
+        continue;
+      }
+      if (c === "/" || c === "*") {
+        i++;
+        continue;
+      }
+      const id = /^[A-Za-z_][A-Za-z0-9_]*/.exec(text.slice(i));
+      if (!id) {
+        i++;
+        continue;
+      }
+      if (!segs.length) start = i;
+      segs.push(id[0]);
+      i += id[0].length;
+    }
+    return i;
+  }
+  var URUST_INCLUDE_PATTERNS = [
+    /\binclude_(?:bytes|str)!\s*\(\s*"(.+?)"\s*\)/g,
+    ...SHARED_RESOURCE_PATTERNS,
+    { re: URUST_MOD_PATTERN, suffix: ".rs" },
+    { re: URUST_MOD_PATTERN, suffix: "/mod.rs" },
+    { re: URUST_MOD_PATTERN, suffix: ".uasm" },
+    URUST_RS8_MODULE,
+    { re: /^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+(?!self\b|super\b|crate\b|rs8\b)([A-Za-z_][A-Za-z0-9_]*)\s*::/gm, suffix: ".rs" },
+    { re: /^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+(?!self\b|super\b|crate\b|rs8\b)([A-Za-z_][A-Za-z0-9_]*)\s*::/gm, suffix: ".uasm" },
+    { re: URUST_IMPORT_PATTERN, suffix: ".rs" },
+    { re: URUST_IMPORT_PATTERN, suffix: "/mod.rs" },
+    { re: URUST_IMPORT_PATTERN, suffix: ".uasm" },
+    // `use rs8::{io, reset};` -- every item of the group, nested groups too
+    { scan: scanRs8UseGroups }
+  ];
+  var URUST_DOCS_URL = "https://8bitworkshop.com/docs/urust/";
   var SDCC_DEFAULT_VERSION = 3;
   var SDCC_FS = {
     "default": SDCC_DEFAULT_VERSION === 3 ? { preloadFS: "sdcc", wasiFSZip: "sdcc-fs.zip" } : { wasiFSZip: "sdcc-fs.zip" },
@@ -3025,6 +3179,21 @@
       includePatterns: SHARED_INCLUDE_PATTERNS,
       linkPatterns: SHARED_LINK_PATTERNS
     },
+    cvbasic: {
+      id: "cvbasic",
+      name: "CVBasic",
+      kind: "compiler",
+      extensions: [".bas"],
+      editorStyle: "basic",
+      helpURL: "https://github.com/nanochess/CVBasic/blob/master/manual.txt",
+      wasmModule: "cvbasic",
+      version: "0.9.2",
+      defineFlag: "-D",
+      defineInline: true,
+      wasiFSZip: "cvbasic-fs.zip",
+      includePatterns: SHARED_INCLUDE_PATTERNS,
+      linkPatterns: SHARED_LINK_PATTERNS
+    },
     cc2600: {
       id: "cc2600",
       name: "CC2600",
@@ -3115,6 +3284,29 @@
       wasiFSZip: "dialog-fs.zip",
       includeDirs: ["/"],
       includePatterns: DIALOG_INCLUDE_PATTERNS
+    },
+    // Rust subset for 8-bit CPUs (github.com/sehugg/urust); one WASI binary
+    // builds for devel-6502, nes, c64, atari8, vcs, apple2, vic20, coco and
+    // zx-spectrum (see URUST_PLATFORM_NAMES below)
+    urust: {
+      id: "urust",
+      name: "urust",
+      kind: "compiler",
+      arch: "6502",
+      extensions: [".rs", ".uasm"],
+      editorStyle: "rust",
+      editorStyles: { ".uasm": "uasm" },
+      wasmModule: "urust",
+      helpURL: URUST_DOCS_URL,
+      version: "0.0.1",
+      // the compiler embeds the rs8 sources; ship them as a WASI filesystem so
+      // the editor can open them (view-only -- the build uses the embedded ones)
+      wasiFSZip: "urust-fs.zip",
+      includeDirs: ["/rs8"],
+      includePatterns: URUST_INCLUDE_PATTERNS,
+      platforms: {
+        zx: { buildArgs: { compiler: ["--format", "z80"] } }
+      }
     },
     // ---- verilog / HDL ----
     verilator: {
@@ -3215,6 +3407,29 @@
       if (d && d.preloadFS) return d.preloadFS;
     }
     return void 0;
+  }
+  var URUST_PLATFORM_NAMES = {
+    "devel": "devel-6502",
+    "zx": "zx-spectrum",
+    "coleco": "colecovision"
+  };
+  var URUST_PASSTHROUGH_ROOTS = /* @__PURE__ */ new Set([
+    "nes",
+    "c64",
+    "atari8",
+    "vcs",
+    "apple2",
+    "vic20",
+    "atari7800",
+    "msx",
+    "gb",
+    "coco"
+  ]);
+  function urustPlatformName(platform) {
+    if (getBasePlatform(platform) === "atari8-5200") return "atari5200";
+    var root = getRootBasePlatform(platform);
+    if (URUST_PLATFORM_NAMES[root]) return URUST_PLATFORM_NAMES[root];
+    return URUST_PASSTHROUGH_ROOTS.has(root) ? root : void 0;
   }
   function defineArgs(tool, defines) {
     let meta = tool && getToolMeta(tool);
@@ -3490,6 +3705,21 @@
       libargs: ["apple2.lib"],
       acmeargs: ["-f", "apple"]
     },
+    // Apple //e. Builds for the cc65 apple2enh target, but shares the apple2
+    // preset files and toolchain filesystem (see getBasePlatform).
+    "apple2.enh": {
+      arch: "6502",
+      define: ["__APPLE2__", "__APPLE2ENH__"],
+      cfgfile: "apple2enh.cfg",
+      libargs: ["--lib-path", "/share/cc65/target/apple2enh/drv", "apple2enh.lib"],
+      __CODE_RUN__: 16384,
+      code_start: 2051,
+      rom_size: 37888 - 2051,
+      data_start: 37888,
+      zp_start: 96,
+      load_header: "dos33",
+      acmeargs: ["-f", "apple"]
+    },
     "atari8-800xl.disk": {
       arch: "6502",
       define: ["__ATARI__"],
@@ -3593,6 +3823,24 @@
       extra_link_files: ["vectrex.scr", "libcmoc-crt-vec.a", "libcmoc-std-vec.a"],
       extra_compile_args: ["--vectrex"],
       extra_link_args: ["-svectrex.scr", "-lcmoc-crt-vec", "-lcmoc-std-vec"]
+    },
+    "coco": {
+      // Tandy Color Computer 1/2: cmoc's Extended Color BASIC (ecb) target,
+      // linked as a DECB .bin that the emulator loads straight into RAM.
+      arch: "6809",
+      code_start: 10240,
+      // cmoc's default for a DECB program (above the PMODE pages)
+      rom_size: 22528,
+      // $2800-$7FFF
+      stack_end: 32512,
+      link_format: "decb",
+      // cmoc's own headers say #include <cmoc.h>; the library files sit in mcpp's cwd.
+      // coco.h hides everything unless _COCO_BASIC_ is set, which cmoc defines
+      // for itself but mcpp (which runs first) has to be told.
+      extra_preproc_args: ["-I", ".", "-D", "_COCO_BASIC_=1", "-D", "_CMOC_VERSION_=1067"],
+      extra_compile_files: ["assert.h", "cmoc.h", "coco.h", "stdarg.h"],
+      extra_link_files: ["coco.scr", "libcmoc-crt-ecb.a", "libcmoc-std-ecb.a"],
+      extra_link_args: ["-scoco.scr", "-lcmoc-crt-ecb", "-lcmoc-std-ecb"]
     },
     "x86": {
       arch: "x86"
@@ -6308,9 +6556,9 @@
           } else return 28 /* INVAL */;
         }
       } else {
-        if (file == null) return 52 /* NOSYS */;
+        if (file == null) return 44 /* NOENT */;
         if (o_flags & 2 /* DIRECTORY */) {
-          if (file.type !== 3 /* DIRECTORY */) return 52 /* NOSYS */;
+          if (file.type !== 3 /* DIRECTORY */) return 54 /* NOTDIR */;
         }
         if (o_flags & 4 /* EXCL */) return 28 /* INVAL */;
         if (o_flags & 8 /* TRUNC */) {
@@ -6862,10 +7110,10 @@
   // src/worker/wasiutils.ts
   function loadBlobSync(path) {
     var xhr = new XMLHttpRequest();
-    xhr.responseType = "blob";
-    xhr.open("GET", path, false);
+    xhr.responseType = "arraybuffer";
+    xhr.open("GET", cacheBust(path), false);
     xhr.send(null);
-    return xhr.response;
+    return makeBlob(xhr.response);
   }
   async function unzipWASIFilesystem(zipdata, rootPath = "./") {
     if (zipdata && typeof zipdata.asArrayBuffer === "function") {
@@ -6972,11 +7220,11 @@
       var hasNamespace = emglobal[modname] != null;
       console.log("@@@ require", modname, modpath, hasNamespace);
       if (!hasNamespace) {
-        exports = {};
+        emglobal.exports = {};
         importScripts(`${modpath}.js`);
       }
       if (emglobal[modname] == null) {
-        emglobal[modname] = exports;
+        emglobal[modname] = emglobal.exports;
       }
       return emglobal[modname];
     };
@@ -7040,15 +7288,26 @@
   var fsMeta = {};
   var fsBlob = {};
   var wasmBlob = {};
+  function makeBlob(data) {
+    var bytes;
+    if (data instanceof Uint8Array) {
+      bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    } else {
+      bytes = new Uint8Array(data);
+    }
+    var factory = emglobal.makeBlob;
+    if (typeof factory == "function") return factory(bytes);
+    return new Blob([bytes]);
+  }
   function loadFilesystem(name) {
     var xhr = new XMLHttpRequest();
-    xhr.responseType = "blob";
-    xhr.open("GET", PWORKER + "fs/fs" + name + ".data", false);
+    xhr.responseType = "arraybuffer";
+    xhr.open("GET", cacheBust(PWORKER + "fs/fs" + name + ".data"), false);
     xhr.send(null);
-    fsBlob[name] = xhr.response;
+    fsBlob[name] = makeBlob(xhr.response);
     xhr = new XMLHttpRequest();
     xhr.responseType = "json";
-    xhr.open("GET", PWORKER + "fs/fs" + name + ".js.metadata", false);
+    xhr.open("GET", cacheBust(PWORKER + "fs/fs" + name + ".js.metadata"), false);
     xhr.send(null);
     fsMeta[name] = xhr.response;
     console.log("Loaded " + name + " filesystem", fsMeta[name].files.length, "files", fsBlob[name].size, "bytes");
@@ -7056,7 +7315,7 @@
   var loaded = {};
   function load(modulename, debug3) {
     if (!loaded[modulename]) {
-      importScripts(PWORKER + "asmjs/" + modulename + (debug3 ? "." + debug3 + ".js" : ".js"));
+      importScripts(cacheBust(PWORKER + "asmjs/" + modulename + (debug3 ? "." + debug3 + ".js" : ".js")));
       loaded[modulename] = 1;
     }
   }
@@ -7064,7 +7323,7 @@
     if (!loaded[modulename]) {
       var xhr = new XMLHttpRequest();
       xhr.responseType = "arraybuffer";
-      xhr.open("GET", PWORKER + "wasm/" + modulename + ".wasm", false);
+      xhr.open("GET", cacheBust(PWORKER + "wasm/" + modulename + ".wasm"), false);
       xhr.send(null);
       if (xhr.response) {
         wasmBlob[modulename] = new Uint8Array(xhr.response);
@@ -7078,7 +7337,7 @@
   }
   function loadWASM(modulename, debug3) {
     if (!loaded[modulename]) {
-      importScripts(PWORKER + "wasm/" + modulename + (debug3 ? "." + debug3 + ".js" : ".js"));
+      importScripts(cacheBust(PWORKER + "wasm/" + modulename + (debug3 ? "." + debug3 + ".js" : ".js")));
       loadWASMBinary(modulename);
     }
   }
@@ -8328,9 +8587,28 @@
     }
     return false;
   }
+  function parseSymbolSegments(symbolmap) {
+    const segments = [];
+    for (const ident in symbolmap) {
+      const m = /^s_(.+)$/.exec(ident);
+      if (!m) continue;
+      const area = m[1];
+      const seg = area.replace(/^_/, "");
+      const segstart = symbolmap[ident];
+      const segsize = symbolmap["l_" + area];
+      if (!(segstart >= 0 && segsize > 0)) continue;
+      let type = null;
+      if (["INITIALIZER", "GSINIT", "GSFINAL"].includes(seg)) type = "rom";
+      else if (seg.startsWith("CODE")) type = "rom";
+      else if (["DATA", "INITIALIZED"].includes(seg)) type = "ram";
+      if (type == "rom" || segstart > 0)
+        segments.push({ name: seg, start: segstart, size: segsize, type });
+    }
+    return segments;
+  }
   function inferSymbolSizes(symbolmap, segments) {
     var _a;
-    const names = Object.keys(symbolmap).filter((n) => !/^[sl]__/.test(n) && !n.includes("$"));
+    const names = Object.keys(symbolmap).filter((n) => !/^[sl]_/.test(n) && !n.includes("$"));
     const sizes = {};
     for (const seg of segments) {
       const end = seg.start + seg.size;
@@ -8345,13 +8623,18 @@
   }
   function moduleRanges(objs, segments) {
     const out = {};
+    const areaSize = (rel, name) => {
+      for (const area of [name, "_" + name]) {
+        const m = new RegExp(`^A ${area.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} size ([0-9A-Fa-f]+) `, "m").exec(rel);
+        if (m) return parseInt(m[1], 16);
+      }
+      return 0;
+    };
     for (const seg of segments) {
-      const re = new RegExp(`^A _${seg.name} size ([0-9A-Fa-f]+) `, "m");
       let cur = seg.start;
       const mods = [];
       for (const obj of objs) {
-        const m = re.exec(obj.rel);
-        const size = m ? parseInt(m[1], 16) : 0;
+        const size = areaSize(obj.rel, seg.name);
         if (size > 0) mods.push({ name: obj.name, start: cur, size });
         cur += size;
       }
@@ -8654,24 +8937,7 @@
           symbolmap[toks[1]] = parseInt(toks[2], 16);
         }
       }
-      var seg_re = /^s__(\w+)$/;
-      var segments = [];
-      for (let ident in symbolmap) {
-        let m = seg_re.exec(ident);
-        if (m) {
-          let seg = m[1];
-          let segstart = symbolmap[ident];
-          let segsize = symbolmap["l__" + seg];
-          if (segstart >= 0 && segsize > 0) {
-            var type = null;
-            if (["INITIALIZER", "GSINIT", "GSFINAL"].includes(seg)) type = "rom";
-            else if (seg.startsWith("CODE")) type = "rom";
-            else if (["DATA", "INITIALIZED"].includes(seg)) type = "ram";
-            if (type == "rom" || segstart > 0)
-              segments.push({ name: seg, start: segstart, size: segsize, type });
-          }
-        }
-      }
+      var segments = parseSymbolSegments(symbolmap);
       let objs = objargs.filter((fn2) => fn2.endsWith(".rel")).map((fn2) => {
         let data = getWorkFileData(fn2);
         return { name: fn2.replace(/\.rel$/, ""), rel: typeof data === "string" ? data : new TextDecoder().decode(data) };
@@ -10409,7 +10675,7 @@ b${f[1]} == ${m[1]}`);
       var args = [
         "-L.",
         "--entry=program_start",
-        "--raw",
+        "--format=" + (params.link_format || "raw"),
         "--output=main",
         "--map=main.map"
       ].concat(libargs, step.args);
@@ -15452,6 +15718,104 @@ ${this.scopeSymbol(name)} = ${name}::__Start`;
     }
     return { srclines, asmlines };
   }
+  function oscar64Basename(path) {
+    return path.split(/[\\/]/).pop() || path;
+  }
+  function sameOscar64Source(a, b) {
+    if (!a || !b) return true;
+    return a === b || oscar64Basename(a) === oscar64Basename(b);
+  }
+  function oscar64TypeName(type, types, seen = /* @__PURE__ */ new Set()) {
+    if (!type) return "u8";
+    if (type.name) return type.name;
+    if (seen.has(type.typeid)) return type.type || "u8";
+    seen.add(type.typeid);
+    switch (type.type) {
+      case "uint":
+        return "u" + Math.max(8, type.size * 8);
+      case "int":
+        return "i" + Math.max(8, type.size * 8);
+      case "bool":
+        return "bool";
+      case "float":
+        return type.size === 8 ? "f64" : "f32";
+      case "ptr":
+      case "ref":
+        return "&" + oscar64TypeName(type.eid == null ? void 0 : types.get(type.eid), types, seen);
+      case "array": {
+        const elem = type.eid == null ? void 0 : types.get(type.eid);
+        const count = elem && elem.size > 0 ? Math.floor(type.size / elem.size) : type.size;
+        return `[${oscar64TypeName(elem, types, seen)}; ${count}]`;
+      }
+      case "struct":
+        return "struct";
+      case "union":
+        return "union";
+      case "enum":
+        return "enum";
+    }
+    return type.type || "u8";
+  }
+  function mergeOscar64Ranges(ranges) {
+    ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const merged = [];
+    for (const r of ranges) {
+      if (r[1] <= r[0]) continue;
+      const last = merged[merged.length - 1];
+      if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+      else merged.push([r[0], r[1]]);
+    }
+    return merged;
+  }
+  function oscar64VariableRanges(fn, v, source) {
+    if (v.enter == null || v.leave == null || !fn.lines) return null;
+    const enter = v.enter, leave = v.leave;
+    const sameSource = fn.lines.filter((l) => sameOscar64Source(l.source, source || fn.source));
+    const sourceLines = sameSource.length ? sameSource : fn.lines;
+    let minLine = Infinity, maxLine = -Infinity;
+    for (const l of sourceLines) {
+      if (l.line < minLine) minLine = l.line;
+      if (l.line > maxLine) maxLine = l.line;
+    }
+    if (minLine <= maxLine && enter <= minLine && leave >= maxLine) {
+      return [[fn.start, fn.end]];
+    }
+    const line = (l) => l.line >= enter && l.line <= leave && sameOscar64Source(l.source, source);
+    let lines = fn.lines.filter(line);
+    if (!lines.length) {
+      lines = fn.lines.filter((l) => l.line >= enter && l.line <= leave);
+    }
+    const ranges = mergeOscar64Ranges(lines.map((l) => [l.start, l.end]));
+    return ranges.length ? ranges : null;
+  }
+  function parseOscar64Dbj(dbjout) {
+    var _a, _b;
+    const dbj = JSON.parse(dbjout);
+    const types = /* @__PURE__ */ new Map();
+    for (const t of dbj.types || []) types.set(t.typeid, t);
+    const sourceVariables = [];
+    for (const fn of dbj.functions || []) {
+      for (const v of fn.variables || []) {
+        const type = types.get(v.typeid);
+        const ref = v.references && v.references[0];
+        const file = ref && ref.source ? oscar64Basename(ref.source) : fn.source ? oscar64Basename(fn.source) : null;
+        const ranges = oscar64VariableRanges(fn, v, ref && ref.source) || [[fn.start, fn.end]];
+        sourceVariables.push({
+          name: v.name,
+          type: oscar64TypeName(type, types),
+          size: type && type.size ? type.size : Math.max(0, v.end - v.start),
+          function: fn.name,
+          addr: v.start,
+          baseAddr: (_a = v.base) != null ? _a : null,
+          ranges,
+          file,
+          line: ref ? ref.line : (_b = v.enter) != null ? _b : null,
+          col: ref && ref.column != null ? ref.column : null
+        });
+      }
+    }
+    return { sourceVariables };
+  }
 
   // src/worker/tools/oscar64.ts
   var oscar64_fs = null;
@@ -15469,6 +15833,7 @@ ${this.scopeSymbol(name)} = ${name}::__Start`;
   async function compileOscar64(step) {
     const errors = [];
     gatherFiles(step, { mainFilePath: "main.c" });
+    fixParamsWithDefines(step.path, step.params);
     const destpath = "./" + (step.path || "main.c").replace(/\.[^.]+$/, ".prg");
     if (staleFiles(step, [destpath])) {
       if (!oscar64_fs) {
@@ -15485,7 +15850,7 @@ ${this.scopeSymbol(name)} = ${name}::__Start`;
       }
       wasi.addPreopenDirectory("include");
       wasi.addPreopenDirectory(".");
-      let args = ["oscar64", "-O1", "-Oz", "-Op", "-Ox", "-g", "-ii=include", "-o=" + destpath];
+      let args = ["oscar64", "-O0", "-Oz", "-Op", "-Oo", "-g", "-ii=include", "-o=" + destpath];
       args.push.apply(args, defineArgs("oscar64", step.params && step.params.define));
       args.push.apply(args, defineArgs("oscar64", step.params && step.params.symbols && step.params.symbols.compiler));
       args.push.apply(args, extraArgsFor("oscar64", step.params && step.params.buildArgs));
@@ -15527,6 +15892,7 @@ ${this.scopeSymbol(name)} = ${name}::__Start`;
       let lblout = getWasiFileAsString(wasi, prefix + ".lbl") || getWasiFileAsString(wasi, ".lbl");
       let mlbout = getWasiFileAsString(wasi, prefix + ".mlb") || getWasiFileAsString(wasi, ".mlb");
       let asmout = getWasiFileAsString(wasi, prefix + ".asm") || getWasiFileAsString(wasi, ".asm");
+      let dbjout = getWasiFileAsString(wasi, prefix + ".dbj") || getWasiFileAsString(wasi, ".dbj");
       let segments = [];
       let symbolmap = {};
       let symbolsizes = {};
@@ -15555,13 +15921,23 @@ ${this.scopeSymbol(name)} = ${name}::__Start`;
           text: asmout
         };
       }
+      let debuginfo = {};
+      if (dbjout) {
+        putWorkFile(prefix + ".dbj", dbjout);
+        try {
+          debuginfo = parseOscar64Dbj(dbjout);
+        } catch (e) {
+          console.log("could not parse oscar64 debug info", e);
+        }
+      }
       return {
         output,
         errors,
         listings,
         symbolmap,
         symbolsizes,
-        segments
+        segments,
+        debuginfo
       };
     }
   }
@@ -15684,10 +16060,162 @@ ${this.scopeSymbol(name)} = ${name}::__Start`;
     }
   }
 
+  // src/worker/tools/urustparse.ts
+  function parseUrustDiagnostics(stderr, defaultPath) {
+    var _a;
+    const errors = [];
+    const warnings = [];
+    for (const text of stderr.split(/\r?\n/)) {
+      if (!text.trim()) continue;
+      let diags = null;
+      if (text.startsWith("[")) {
+        try {
+          diags = JSON.parse(text);
+        } catch (e) {
+        }
+      }
+      if (!diags) {
+        errors.push({ line: 0, path: defaultPath, msg: text.replace(/^urust: /, "") });
+        continue;
+      }
+      for (const d of diags) {
+        const e = { line: d.line, path: (_a = d.file) != null ? _a : defaultPath, msg: d.message };
+        if (d.help && d.help.length) e.help = d.help;
+        if (d.topic) e.topic = d.topic;
+        if (d.line > 0) {
+          e.start = d.col - 1;
+          if (d.endLine === d.line) e.end = d.endCol - 1;
+        }
+        if (d.level === "warning") {
+          e.severity = "warning";
+          warnings.push(e);
+        } else {
+          errors.push(e);
+        }
+      }
+    }
+    return { errors, warnings };
+  }
+  function urustDebugToResult(dbg, paths) {
+    const listings = {};
+    for (const path of paths) listings[path] = { lines: [] };
+    let banked = false;
+    for (const l of dbg.lines) {
+      const listing = listings[l.file] || (listings[l.file] = { lines: [] });
+      const sl = { line: l.line, offset: l.addr, path: l.file, start: l.col - 1, iscode: true };
+      if (l.endLine === l.line) sl.end = l.endCol - 1;
+      if (l.func) sl.func = l.func;
+      if (l.bank != null) banked = true;
+      listing.lines.push(sl);
+    }
+    const symbolmap = {};
+    const symbolsizes = {};
+    for (const s of dbg.symbols) {
+      symbolmap[s.name] = s.addr;
+      if (s.size > 0) symbolsizes[s.name] = s.size;
+      if (s.bank != null) banked = true;
+    }
+    const segments = dbg.segments.map((g) => ({
+      name: g.name,
+      start: g.start,
+      size: g.size,
+      type: g.type,
+      source: "native"
+    }));
+    if (dbg.segments.some((g) => g.bank != null)) banked = true;
+    const variables = dbg.variables || [];
+    const globalVariables = dbg.globalVariables || [];
+    return {
+      listings,
+      symbolmap,
+      symbolsizes,
+      segments,
+      variables,
+      banked,
+      debuginfo: { sourceVariables: variables, globalVariables }
+    };
+  }
+
+  // src/worker/tools/urust.ts
+  var wasiModule6 = null;
+  function compileUrust(step) {
+    var _a, _b;
+    gatherFiles(step, { mainFilePath: "main.rs" });
+    const binpath = step.prefix + ".bin";
+    const dbgpath = step.prefix + ".json";
+    if (!staleFiles(step, [binpath])) return;
+    const platform = urustPlatformName(step.platform);
+    fixParamsWithDefines(step.path, step.params);
+    if (!wasiModule6) {
+      wasiModule6 = new WebAssembly.Module(loadWASMBinary("urust"));
+    }
+    const wasi = new WASIRunner();
+    wasi.initSync(wasiModule6);
+    populateWASIFiles(wasi, step);
+    let args = [
+      "urust",
+      "build",
+      step.path,
+      "--emit",
+      "bin",
+      "-o",
+      binpath,
+      "-O1",
+      "--trap",
+      "call",
+      //'-fno-bounds-checks',
+      "-Wall",
+      "--no-rustc-compat",
+      "--auto-mod",
+      "--debug-out",
+      dbgpath,
+      "--error-format",
+      "json"
+    ];
+    args.push.apply(args, extraArgsFor("urust", step.params && step.params.buildArgs));
+    if (!args.includes("--board") && !args.includes("--platform")) {
+      args.push.apply(args, ["--platform", platform]);
+    }
+    wasi.setArgs(args);
+    const trapped = [];
+    runWASI(wasi, trapped);
+    const { errors, warnings } = parseUrustDiagnostics(wasi.fds[2].getBytesAsString(), step.path);
+    errors.push(...trapped);
+    const output = (_a = wasi.fs.getFile("./" + binpath)) == null ? void 0 : _a.getBytes();
+    const debugtext = (_b = wasi.fs.getFile("./" + dbgpath)) == null ? void 0 : _b.getBytesAsString();
+    if (!errors.length && (!output || !debugtext)) {
+      errors.push({ line: 0, path: step.path, msg: "urust did not produce " + binpath });
+    }
+    if (errors.length) {
+      return { errors: errors.concat(warnings) };
+    }
+    const dbg = urustDebugToResult(JSON.parse(debugtext), step.files);
+    if (dbg.banked) {
+      warnings.push({
+        line: 0,
+        path: step.path,
+        severity: "warning",
+        msg: "this mapper has switchable ROM banks; source lines and symbols in banked code are shown by address only, so the debugger may pick the wrong bank's line"
+      });
+    }
+    putWorkFile(binpath, output);
+    putWorkFile(dbgpath, debugtext);
+    return {
+      output,
+      errors: [],
+      warnings,
+      listings: dbg.listings,
+      symbolmap: dbg.symbolmap,
+      symbolsizes: dbg.symbolsizes,
+      segments: dbg.segments,
+      debuginfo: dbg.debuginfo
+    };
+  }
+
   // src/worker/tools/dialog.ts
   var STDLIB = "stdlib.dg";
   var dialog_fs = null;
-  var wasiModule6 = null;
+  var wasiModule7 = null;
   var re_error2 = /^Error:\s+(?:(\S+?), line (\d+):\s+)?(.+)/;
   async function compileDialog(step) {
     const errors = [];
@@ -15697,11 +16225,11 @@ ${this.scopeSymbol(name)} = ${name}::__Start`;
       if (!dialog_fs) {
         dialog_fs = await loadWASIFilesystemZip("dialog-fs.zip");
       }
-      if (!wasiModule6) {
-        wasiModule6 = new WebAssembly.Module(loadWASMBinary("dialogc"));
+      if (!wasiModule7) {
+        wasiModule7 = new WebAssembly.Module(loadWASMBinary("dialogc"));
       }
       const wasi = new WASIRunner();
-      wasi.initSync(wasiModule6);
+      wasi.initSync(wasiModule7);
       wasi.fs.setParent(dialog_fs);
       populateWASIFiles(wasi, step);
       const sources = step.files.filter((fn) => fn.endsWith(".dg") && fn != STDLIB);
@@ -15732,6 +16260,198 @@ ${this.scopeSymbol(name)} = ${name}::__Start`;
       putWorkFile(destpath, output);
       return { output, errors };
     }
+  }
+
+  // src/worker/tools/cvbasic.ts
+  var CVBASIC_LIB = "share/cvbasic";
+  var wasiModules3 = {};
+  function getModule(tool) {
+    if (!wasiModules3[tool])
+      wasiModules3[tool] = new WebAssembly.Module(loadWASMBinary(tool));
+    return wasiModules3[tool];
+  }
+  function cvbasicTarget(platform) {
+    if (platform.startsWith("sms-sg1000"))
+      return { console: ["--sg1000"], romExt: ".sg", sms: false };
+    const root = getRootBasePlatform(platform);
+    switch (root) {
+      case "msx":
+        return { console: ["--msx"], romExt: ".rom", sms: false };
+      case "sms":
+        return { console: ["--sms"], romExt: ".sms", sms: true };
+      case "nes":
+        return { console: ["--nes"], romExt: ".nes", sms: false };
+      case "coleco":
+        return { console: [], romExt: ".rom", sms: false };
+      default:
+        return null;
+    }
+  }
+  function mapAsmLinesToBasic(asm, source) {
+    const src = source.split(re_crlf);
+    const map = /* @__PURE__ */ new Map();
+    const lines = asm.split(re_crlf);
+    let srcidx = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const m = /^\t; \t(.*)$/.exec(lines[i]);
+      if (!m) continue;
+      const text = m[1].trim();
+      if (!text) continue;
+      for (let j = srcidx; j < src.length; j++) {
+        if (src[j].trim() === text) {
+          map.set(i + 1, j + 1);
+          srcidx = j + 1;
+          break;
+        }
+      }
+    }
+    return map;
+  }
+  function parseGasm80ListingLine(s) {
+    if (s.length < 30) return null;
+    const addr = s.substring(0, 4);
+    const lnum = s.substring(24, 29);
+    if (!/^[0-9A-Fa-f]{4}$/.test(addr)) return null;
+    if (!/^[0-9]{5}$/.test(lnum)) return null;
+    const insns = s.substring(6, 22).trim();
+    if (insns && !/^([0-9A-Fa-f]{2})+$/.test(insns)) return null;
+    return { address: parseInt(addr, 16), insns, line: parseInt(lnum, 10) };
+  }
+  function findProgramEndLine(asm) {
+    const lines = asm.split(re_crlf);
+    for (let i = 0; i < lines.length; i++)
+      if (/^\s*rom_end:/.test(lines[i])) return i + 1;
+    return Infinity;
+  }
+  function parseCVBasicListing(lsttext, asmToBasic, endline = Infinity) {
+    const lines = [];
+    let curline = 0;
+    let lastoff = -1;
+    for (const raw of lsttext.split(re_crlf)) {
+      const lst = parseGasm80ListingLine(raw);
+      if (!lst) continue;
+      if (lst.line >= endline) break;
+      const basline = asmToBasic.get(lst.line);
+      if (basline != null) curline = basline;
+      if (!curline) continue;
+      if (lst.address === lastoff && lines.length && lines[lines.length - 1].line === curline) {
+        if (lst.insns) {
+          const prev = lines[lines.length - 1];
+          prev.insns = prev.insns ? prev.insns + " " + lst.insns : lst.insns;
+          prev.iscode = true;
+        }
+        continue;
+      }
+      lines.push({ line: curline, offset: lst.address, insns: lst.insns || void 0, iscode: !!lst.insns });
+      lastoff = lst.address;
+    }
+    return lines;
+  }
+  var re_cvbasic_diag = /^(ERROR|Warning|INFO):\s*(.+?) at line (\d+)(?: \((.+)\))?\s*$/;
+  var re_gasm80_diag = /^(Error|Warning):\s*(.+?) at line (\d+)\s*$/;
+  function parseCVBasicDiagnostics(stderr, path, errors) {
+    for (const line of stderr.split(re_crlf)) {
+      const m = re_cvbasic_diag.exec(line.trim());
+      if (m) {
+        if (m[1] === "INFO") continue;
+        const err = { line: parseInt(m[3], 10), path: m[4] || path, msg: m[2] };
+        if (m[1] === "Warning") err.severity = "warning";
+        errors.push(err);
+      } else if (/^Error:/.test(line)) {
+        errors.push({ line: 0, path, msg: line.replace(/^Error:\s*/, "") });
+      }
+    }
+  }
+  function parseGasm80Diagnostics(stderr, asmToBasic, path, errors) {
+    for (const line of stderr.split(re_crlf)) {
+      const m = re_gasm80_diag.exec(line.trim());
+      if (m) {
+        const err = {
+          line: asmToBasic.get(parseInt(m[3], 10)) || 0,
+          path,
+          msg: m[2]
+        };
+        if (m[1] === "Warning") err.severity = "warning";
+        errors.push(err);
+      } else if (/^Error:/.test(line)) {
+        errors.push({ line: 0, path, msg: line.replace(/^Error:\s*/, "") });
+      }
+    }
+  }
+  function parseGasm80Symbols(symtext) {
+    const symbols = {};
+    for (const line of symtext.split(re_crlf)) {
+      const m = /^\s*([^\s:]+):\s*equ\s+([0-9A-Fa-f]+)h\s*$/i.exec(line);
+      if (m) symbols[m[1]] = parseInt(m[2], 16);
+    }
+    return symbols;
+  }
+  async function compileCVBasic(step) {
+    gatherFiles(step, { mainFilePath: "main.bas" });
+    const target = cvbasicTarget(step.platform);
+    if (!target) {
+      return { errors: [{ line: 0, path: step.path, msg: `CVBasic does not support platform ${step.platform}` }] };
+    }
+    const asmpath = step.prefix + ".asm";
+    const binpath = step.prefix + target.romExt;
+    const lstpath = step.prefix + ".lst";
+    const sympath = step.prefix + ".sym";
+    if (!staleFiles(step, [binpath])) return;
+    const errors = [];
+    const params = step.params;
+    const fs = await ensureWasiFilesystem("cvbasic-fs.zip");
+    if (!fs) throw new Error("Could not load cvbasic-fs.zip");
+    const cvbasic = new WASIRunner();
+    cvbasic.initSync(getModule("cvbasic"));
+    cvbasic.fs.setParent(fs);
+    populateWASIFiles(cvbasic, step);
+    const cvargs = ["cvbasic"].concat(target.console);
+    cvargs.push.apply(cvargs, defineArgs("cvbasic", params && params.symbols && params.symbols.compiler));
+    cvargs.push.apply(cvargs, extraArgsFor("cvbasic", params && params.buildArgs));
+    cvargs.push(step.path, asmpath, CVBASIC_LIB);
+    cvbasic.setArgs(cvargs);
+    runWASI(cvbasic, errors);
+    const cvstderr = cvbasic.fds[2].getBytesAsString();
+    parseCVBasicDiagnostics(cvstderr, step.path, errors);
+    if (cvbasic.errno && !errors.length)
+      errors.push({ line: 0, path: step.path, msg: `CVBasic exited with code ${cvbasic.errno}` });
+    if (errors.some((e) => !e.severity)) return { errors };
+    const asmfile = cvbasic.fs.getFile("./" + asmpath);
+    if (!asmfile) {
+      errors.push({ line: 0, path: step.path, msg: "CVBasic produced no output" });
+      return { errors };
+    }
+    const asmtext = asmfile.getBytesAsString();
+    const asmrunner = new WASIRunner();
+    asmrunner.initSync(getModule("gasm80"));
+    populateWASIFiles(asmrunner, step);
+    asmrunner.fs.putFile("./" + asmpath, asmtext);
+    const asmargs = ["gasm80", asmpath, "-o", binpath, "-l", lstpath, "-s", sympath];
+    if (target.sms) asmargs.push("-sms");
+    asmrunner.setArgs(asmargs);
+    runWASI(asmrunner, errors);
+    const asmToBasic = mapAsmLinesToBasic(asmtext, getWorkFileAsString(step.path));
+    const asmstderr = asmrunner.fds[2].getBytesAsString();
+    parseGasm80Diagnostics(asmstderr, asmToBasic, step.path, errors);
+    if (asmrunner.errno && !errors.length)
+      errors.push({ line: 0, path: step.path, msg: `gasm80 exited with code ${asmrunner.errno}` });
+    if (errors.some((e) => !e.severity)) return { errors };
+    const output = readWASIOutput(asmrunner, "./" + binpath);
+    const lsttext = readWASIOutputString(asmrunner, "./" + lstpath);
+    const symtext = readWASIOutputString(asmrunner, "./" + sympath);
+    putWorkFile(asmpath, asmtext);
+    putWorkFile(binpath, output);
+    putWorkFile(lstpath, lsttext);
+    putWorkFile(sympath, symtext);
+    const listings = {};
+    listings[step.path] = { lines: parseCVBasicListing(lsttext, asmToBasic, findProgramEndLine(asmtext)) };
+    return {
+      output,
+      errors: [],
+      warnings: errors,
+      listings,
+      symbolmap: parseGasm80Symbols(symtext)
+    };
   }
 
   // src/worker/workertools.ts
@@ -15778,12 +16498,17 @@ ${this.scopeSymbol(name)} = ${name}::__Start`;
     "armtcclink": linkARMTCC,
     "oscar64": compileOscar64,
     "xa": assembleXA,
-    "dialog": compileDialog
+    "urust": compileUrust,
+    "dialog": compileDialog,
+    "cvbasic": compileCVBasic
   };
 
   // src/worker/builder.ts
   var PSRC = "../../src/";
   var PWORKER = PSRC + "worker/";
+  function cacheBust(url) {
+    return url + (typeof location != "undefined" && location.search || "");
+  }
   function fixLineEndings(data) {
     if (typeof data === "string") {
       return data.replace(/\r\n/g, "\n");
@@ -16102,7 +16827,7 @@ ${this.scopeSymbol(name)} = ${name}::__Start`;
   function fetchLibraryFile(platform, name) {
     var xhr = new XMLHttpRequest();
     xhr.responseType = "arraybuffer";
-    xhr.open("GET", PWORKER + "lib/" + getBasePlatform(platform) + "/" + name, false);
+    xhr.open("GET", cacheBust(PWORKER + "lib/" + getBasePlatform(platform) + "/" + name), false);
     xhr.send(null);
     return xhr.response && xhr.status == 200 ? new Uint8Array(xhr.response) : null;
   }
@@ -16417,8 +17142,8 @@ ${this.scopeSymbol(name)} = ${name}::__Start`;
     return fsName.startsWith("wasi:") ? { wasi: true, name: fsName.substring(5) } : { wasi: false, name: fsName };
   }
   function setupRequireFunction() {
-    var exports2 = {};
-    exports2["jsdom"] = {
+    var exports = {};
+    exports["jsdom"] = {
       JSDOM: function(a, b) {
         this.window = {};
       }
@@ -16430,8 +17155,8 @@ ${this.scopeSymbol(name)} = ${name}::__Start`;
         } catch (e) {
         }
       }
-      console.log("require", modname, exports2[modname] != null);
-      return exports2[modname];
+      console.log("require", modname, exports[modname] != null);
+      return exports[modname];
     };
   }
   async function handleMessage(data) {

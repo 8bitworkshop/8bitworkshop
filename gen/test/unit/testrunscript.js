@@ -114,5 +114,10 @@ function stateOf(t) { return (0, statehash_1.hashState)(t.machine.saveState()); 
         assert_1.default.match(output(), /MISSED/);
         assert_1.default.strictEqual((0, timeline_1.formatTimestamp)(t.now()), '5:0');
     });
+    (0, mocha_1.it)('lists debug tree entries', async function () {
+        const { script, output } = await open();
+        script.run('tree');
+        assert_1.default.match(output(), /^state\/$/m);
+    });
 });
 //# sourceMappingURL=testrunscript.js.map

@@ -46,61 +46,58 @@ Object.defineProperty(exports, "builder", { enumerable: true, get: function () {
 const wasmutils_1 = require("./wasmutils");
 const workermain_1 = require("./workermain");
 Object.defineProperty(exports, "handleMessage", { enumerable: true, get: function () { return workermain_1.handleMessage; } });
+const gluehandlers_1 = require("./gluehandlers");
 var platforms_1 = require("./platforms");
 Object.defineProperty(exports, "PLATFORM_PARAMS", { enumerable: true, get: function () { return platforms_1.PLATFORM_PARAMS; } });
 var workertools_1 = require("./workertools");
 Object.defineProperty(exports, "TOOLS", { enumerable: true, get: function () { return workertools_1.TOOLS; } });
 class Blob {
-    constructor(data) {
-        this.data = data;
-        this.size = data.length;
-        this.length = data.length;
+    constructor(parts) {
+        var list = Array.isArray(parts) ? parts : [parts];
+        var chunks = [];
+        var total = 0;
+        for (var p of list) {
+            var b;
+            if (typeof p == 'string') {
+                // a binary string: one byte per character
+                b = new Uint8Array(p.length);
+                for (var i = 0; i < p.length; i++)
+                    b[i] = p.charCodeAt(i) & 0xff;
+            }
+            else if (ArrayBuffer.isView(p)) {
+                b = new Uint8Array(p.buffer, p.byteOffset, p.byteLength);
+            }
+            else {
+                b = new Uint8Array(p);
+            }
+            chunks.push(b);
+            total += b.length;
+        }
+        this.bytes = new Uint8Array(total);
+        var off = 0;
+        for (var c of chunks) {
+            this.bytes.set(c, off);
+            off += c.length;
+        }
+        this.size = total;
+        this.length = total;
     }
     slice(a, b) {
-        return new Blob(this.data.slice(a, b));
+        return new Blob(this.bytes.slice(a, b));
     }
     arrayBuffer() {
         return this.asArrayBuffer();
     }
     asArrayBuffer() {
-        var buf = new ArrayBuffer(this.data.length);
-        var arr = new Uint8Array(buf);
-        for (var i = 0; i < this.data.length; i++)
-            arr[i] = this.data.charCodeAt(i);
-        return arr;
+        return this.bytes.slice();
     }
 }
-/** Scripts loaded through the importScripts shim (Emscripten glue) */
-const importedScripts = new Set();
-const GLUE_EVENTS = ['uncaughtException', 'unhandledRejection'];
-let glueHandlersIgnored = false;
-/**
- * Emscripten glue running under Node adds uncaughtException and
- * unhandledRejection handlers every time a tool module is instantiated. They
- * rethrow or abort, which kills a long-lived host (the VS Code extension), and
- * they pile up, one pair per tool per build. Drop the ones the glue adds; the
- * build catches tool errors itself.
- */
-function ignoreGlueProcessHandlers() {
-    if (glueHandlersIgnored)
-        return;
-    glueHandlersIgnored = true;
-    const fromGlue = () => {
-        const stack = new Error().stack || '';
-        for (const script of importedScripts)
-            if (stack.includes(script))
-                return true;
-        return false;
-    };
-    for (const method of ['on', 'addListener', 'prependListener']) {
-        const original = process[method];
-        process[method] = function (event, listener) {
-            if (GLUE_EVENTS.includes(event) && fromGlue())
-                return this;
-            return original.call(this, event, listener);
-        };
-    }
-}
+// The Emscripten glue running under Node adds uncaughtException and
+// unhandledRejection handlers every time a tool module is instantiated. They
+// rethrow or abort, which kills a long-lived host (the VS Code extension, the
+// CLI, a mocha worker), and they pile up, one pair per tool per build.
+// ignoreGlueProcessHandlers() drops the ones the glue adds; the build
+// catches tool errors itself.
 /**
  * Set up the Node.js environment to provide XMLHttpRequest, fetch, and other
  * browser globals that the worker build system expects.
@@ -152,6 +149,8 @@ function setupNodeEnvironment(rootDir = process.cwd()) {
         };
         this.send = function () { };
     };
+    // Blob factory for the worker code (see wasmutils.makeBlob)
+    wasmutils_1.emglobal.makeBlob = (bytes) => new Blob(bytes);
     // FileReaderSync shim
     wasmutils_1.emglobal.FileReaderSync = function () {
         this.readAsArrayBuffer = function (blob) {
@@ -181,10 +180,10 @@ function setupNodeEnvironment(rootDir = process.cwd()) {
         var resolved = scriptPath.replace(/^\.\.\/\.\.\//, '');
         var fullPath = path.resolve(rootDir, resolved);
         var code = fs.readFileSync(fullPath, 'utf-8');
-        importedScripts.add(fullPath);
+        (0, gluehandlers_1.noteGlueScript)(fullPath);
         vm.runInThisContext(code, fullPath);
     };
-    ignoreGlueProcessHandlers();
+    (0, gluehandlers_1.ignoreGlueProcessHandlers)();
     // Suppress onmessage/postMessage (not used in Node mode)
     wasmutils_1.emglobal.onmessage = null;
     wasmutils_1.emglobal.postMessage = null;

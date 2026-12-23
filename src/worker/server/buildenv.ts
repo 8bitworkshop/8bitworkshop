@@ -5,7 +5,7 @@ import { spawn } from 'child_process';
 import { CodeListing, CodeListingMap, Segment, WorkerBuildStep, WorkerErrorResult, WorkerFileUpdate, WorkerResult, isOutputResult } from '../../common/workertypes';
 import { getFilenamePrefix, getRootBasePlatform, replaceAll } from '../../common/util';
 import { parseObjDump } from './clang';
-import { parseOscar64Listing, parseOscar64Lbl, parseOscar64Map } from '../tools/oscar64parse';
+import { parseOscar64Dbj, parseOscar64Listing, parseOscar64Lbl, parseOscar64Map } from '../tools/oscar64parse';
 import { BuildStep } from '../builder';
 import { makeErrorMatcher } from '../listingutils';
 
@@ -45,7 +45,7 @@ const LLVM_MOS_TOOL: ServerBuildTool = {
         debug: { // TODO
             binpath: 'llvm-mos/bin',
             command: 'llvm-objdump',
-            args: ['-l', '-t', '$WORKDIR/a.out.elf', '>$WORKDIR/debug.out']
+            args: ['-l', '-t', '$WORKDIR/a.out.elf'] // stdout goes to processDebugInfo()
         },
         c64: {
             command: 'mos-c64-clang',
@@ -157,6 +157,13 @@ async function oscar64ProcessOutput(step: WorkerBuildStep, outpath: string): Pro
             text: txt,
         };
     }
+    // parse .dbj for source-level variables
+    try {
+        let txt = await fs.promises.readFile(prefix_path + '.dbj', { encoding: 'utf-8' });
+        debuginfo = parseOscar64Dbj(txt);
+    } catch (e) {
+        // -g writes it, but an old toolchain or a failed compile may not
+    }
     return { output, listings, symbolmap, symbolsizes, segments, debuginfo };
 }
 
@@ -176,6 +183,13 @@ export const TOOLS: ServerBuildTool[] = [
     Object.assign({}, OSCAR64_TOOL, { version: 'latest' }),
 ];
 
+
+// File names come from the client, and must stay inside the session directory.
+function checkFilename(name: string) {
+    if (typeof name !== 'string' || !name || name === '.' || name === '..' || name.match(/[\\\/\0]/)) {
+        throw new Error(`Invalid file path: ${name}`);
+    }
+}
 
 export class ServerBuildEnv {
 
@@ -201,9 +215,7 @@ export class ServerBuildEnv {
 
     async addFileUpdate(file: WorkerFileUpdate) {
         // make sure file.path contains no path components
-        if (file.path.match(/[\\\/]/)) {
-            throw new Error(`Invalid file path: ${file.path}`);
-        }
+        checkFilename(file.path);
         let data = file.data;
         if (typeof data === 'string' && data.startsWith('data:base64,')) {
             // convert data URL to base64
@@ -242,6 +254,7 @@ export class ServerBuildEnv {
         let infiles = [];
         for (let i = 0; i < step.files.length; i++) {
             let f = step.files[i];
+            checkFilename(f);
             for (let ext of this.tool.extensions) {
                 if (f.endsWith(ext)) {
                     infiles.push(path.join(this.sessionDir, f));
@@ -260,9 +273,8 @@ export class ServerBuildEnv {
         }
         console.log(`Running: ${command} ${args.join(' ')}`);
         // spawn after setting PATH env var
-        // TODO
+        // never use a shell here: args contain file names sent by the client
         let childProcess = spawn(command, args, {
-            shell: true,
             cwd: this.rootdir,
             env: {
                 PATH: path.join(this.rootdir, config.binpath)
@@ -270,18 +282,21 @@ export class ServerBuildEnv {
         });
         let outputData = '';
         let errorData = '';
-        // TODO?
+        childProcess.stdout.setEncoding('utf8');
+        childProcess.stderr.setEncoding('utf8');
         childProcess.stdout.on('data', (data) => {
-            outputData += data.toString();
+            outputData += data;
         });
         childProcess.stderr.on('data', (data) => {
-            errorData += data.toString();
+            errorData += data;
         });
         return new Promise((resolve, reject) => {
+            // e.g. the tool isn't installed
+            childProcess.on('error', reject);
             childProcess.on('close', async (code) => {
                 if (code === 0) {
                     if (platform === 'debug') {
-                        resolve(this.processDebugInfo(step));
+                        resolve(this.processDebugInfo(outputData));
                     } else {
                         resolve(this.tool.processOutput(step, outfile));
                     }
@@ -304,9 +319,7 @@ export class ServerBuildEnv {
         return { output };
     }
 
-    async processDebugInfo(step: WorkerBuildStep): Promise<WorkerResult> {
-        let dbgfile = path.join(this.sessionDir, 'debug.out');
-        let dbglist = (await fs.promises.readFile(dbgfile)).toString();
+    async processDebugInfo(dbglist: string): Promise<WorkerResult> {
         let { listings, symbolmap, segments } = parseObjDump(dbglist);
         return { output: [], listings, symbolmap, segments };
     }

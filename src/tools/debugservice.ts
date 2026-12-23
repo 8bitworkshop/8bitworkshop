@@ -6,11 +6,12 @@
 // (continue, step) only set a goal; the host's loop calls advance() to work
 // toward it, a few frames at a time, so it can still take a pause request.
 
+import { DebugSymbols } from '../common/baseplatform';
 import { Breakpoint, makeCondContext } from '../common/breakpoints';
 import { compileExpression } from '../common/breakcond';
 import { TreeEntry, treeChildren } from '../common/debugtree';
 import { walkStack } from '../common/stackwalk';
-import { buildDebugContext, BuildInfo, DebugController, DebugLocation, StepGranularity, StopEvent } from '../common/debugcontroller';
+import { buildDebugContext, BuildInfo, DebugContext, DebugController, DebugLocation, StepGranularity, StopEvent } from '../common/debugcontroller';
 import { resolveSymbolName } from '../common/symbols/symbolfile';
 import { formatSymbolValue, MAX_SYMBOL_BYTES, SymbolValue } from '../common/symbols/symbolvalue';
 import { Granularity, Timestamp } from '../common/timeline';
@@ -18,6 +19,7 @@ import { hex } from '../common/util';
 import type { CodeListingMap } from '../common/workertypes';
 import type { EmuTarget } from './emutarget';
 import { cpuRegisters, RUN_SCRIPT_HELP, RunScript } from './runscript';
+import { symbolizeOperand } from '../common/sourcevars';
 
 export type StepKind = 'in' | 'over' | 'out';
 
@@ -35,6 +37,9 @@ export interface DebugCapabilities {
   /** has HDL signals (getSignals) */
   signals: boolean;
 }
+
+/** A variable's value to show at the end of a source line. */
+export interface InlineValue { line: number; text: string }
 
 export interface BreakpointResult {
   id: number;
@@ -98,9 +103,14 @@ export class DebugService {
     this.script = new RunScript(target, s => { this.scriptOut += s; }, this.debug);
   }
 
-  /** A new build: its listings and symbols. */
+  private ctx?: DebugContext;
+
+  /** A new build: its listings, symbols and debug info. */
   setBuild(build: BuildInfo) {
-    this.script.setDebugContext(buildDebugContext(build));
+    this.ctx = buildDebugContext(build);
+    this.script.setDebugContext(this.ctx);
+    // the platform's debug tree reads symbols and source variables from here
+    this.target.platform.debugSymbols = new DebugSymbols(build.symbolmap || {}, build.debuginfo || {}, build.symbolsizes);
   }
 
   capabilities(): DebugCapabilities {
@@ -220,6 +230,24 @@ export class DebugService {
     return bytes.length;
   }
 
+  /**
+   * The source variables to draw at the ends of the lines of `path` while
+   * stopped (see inlineSourceValues): `name = value` text by 1-based line.
+   * Empty while running, or without variable info for the file.
+   */
+  inlineValues(path: string): InlineValue[] {
+    const p = this.target.platform as any;
+    const sf = this.ctx?.getListingForFile?.(path)?.sourcefile;
+    if (this.running || !sf || typeof p.getInlineSourceValues !== 'function') return [];
+    const text = sf.text.split('\n');
+    // the stop line only steers which line wins a variable when it is in this file
+    const src = this.debug.sourceAt(this.target.getPC());
+    const here = src && this.ctx.getListingForFile(src.path)?.sourcefile === sf ? src.line : null;
+    const values: Map<number, string> = p.getInlineSourceValues(sf.lines,
+      (n: number) => (n >= 1 && n <= text.length ? text[n - 1] : null), here);
+    return [...values].map(([line, text]) => ({ line, text }));
+  }
+
   /** The debug tree's entries under `path` (names from earlier calls). */
   debugTree(path: string[]): TreeEntry[] {
     const tree = this.target.getDebugTree();
@@ -266,7 +294,7 @@ export class DebugService {
       const n = d ? d.nbytes : 1;
       let bytes = '';
       for (let b = 0; b < n; b++) bytes += hex(this.target.read((a + b) & 0xffff), 2) + ' ';
-      const line: DisasmResult = { addr: a & 0xffff, bytes: bytes.trim(), text: d ? d.line : '???' };
+      const line: DisasmResult = { addr: a & 0xffff, bytes: bytes.trim(), text: d ? (d.isaddr ? symbolizeOperand(d.line, a & 0xffff, this.target.platform.debugSymbols) : d.line) : '???' };
       const sym = this.debug.symbolAt(a & 0xffff);
       if (sym && sym.offset === 0) line.symbol = sym.name;
       const src = this.debug.sourceAt(a & 0xffff);

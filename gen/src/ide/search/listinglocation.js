@@ -24,8 +24,11 @@ function findListingLocation(pc, ctx, lookahead) {
             let file = lst.assemblyfile || lst.sourcefile;
             // pick either listing or source file
             let wndid = ctx.filename2path[lstfn] || lstfn;
-            if (file == lst.sourcefile)
-                wndid = ctx.findWindowWithFilePrefix(lstfn);
+            if (file == lst.sourcefile) {
+                // checked first: a prefix match would take rs8/gfx/span.rs for any
+                // project file named span.rs
+                wndid = (ctx.headerWindowFor && ctx.headerWindowFor(lstfn)) || ctx.findWindowWithFilePrefix(lstfn);
+            }
             // does this window exist?
             if (wndid && ctx.isWindow(wndid)) {
                 // find the source line at the PC or closely before it. A null result

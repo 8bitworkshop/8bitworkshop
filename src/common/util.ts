@@ -44,6 +44,19 @@ export function tobin(v:number, nd?:number) {
   return toradix(v,nd,2);
 }
 
+/** A clock count, abbreviated to three significant digits: 921, 12.3K, 80.1M. */
+export function formatClocks(n:number) : string {
+  if (n < 1000) return String(Math.round(n));
+  const suffixes = ['K','M','G','T'];
+  let v = n, i = -1;
+  while (v >= 1000 && i < suffixes.length - 1) { v /= 1000; i++; }
+  let s = v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : v.toFixed(0);
+  // rounding can carry into the next unit: 999.6K -> 1000K
+  if (s == '1000') return i < suffixes.length - 1 ? '1' + suffixes[i+1] : s + suffixes[i];
+  if (s.indexOf('.') >= 0) s = s.replace(/\.?0+$/, '');
+  return s + suffixes[i];
+}
+
 export function toradix(v:number, nd:number, radix:number) {
   try {
     var s = v.toString(radix).toUpperCase();
@@ -75,6 +88,7 @@ export function invertMap(m:{}):{} {
   return r;
 }
 
+/** Mark the words of `s2` that differ from `s1`. Takes plain text, returns HTML (escaped). */
 export function highlightDifferences(s1:string, s2:string):string {
   var split1 = s1.split(/(\S+\s+)/).filter(function(n) {return n});
   var split2 = s2.split(/(\S+\s+)/).filter(function(n) {return n});
@@ -88,15 +102,16 @@ export function highlightDifferences(s1:string, s2:string):string {
       while (i < s1.length && split1[i].indexOf("\n") < 0)
         i++;
     }
+    var html = escapeHTML(w2);
     if (w1 != w2) {
-      w2 = '<span class="hilite">' + w2 + '</span>';
+      html = '<span class="hilite">' + html + '</span>';
     }
-    result += w2;
+    result += html;
     i++;
     j++;
   }
   while (j < split2.length) {
-      result += split2[j++];
+      result += escapeHTML(split2[j++]);
   }
   return result;
 }
@@ -579,7 +594,9 @@ function loadScriptTag(scriptfn:string) : Promise<Event> {
 
 let scriptLoader : ScriptLoader = loadScriptTag;
 
-/** Load a script into the global scope. Headless hosts replace the loader (see setScriptLoader). */
+/**
+ * Load a script into the global scope. Headless hosts replace the loader (see setScriptLoader).
+ */
 export function loadScript(scriptfn:string) : Promise<unknown> {
   return scriptLoader(scriptfn);
 }
@@ -749,6 +766,11 @@ export function escapeHTML(s: string): string {
   return s.replace(/[&]/g, '&amp;').replace(/[<]/g, '&lt;').replace(/[>]/g, '&gt;');
 }
 
+/** Show plain text (e.g. a message with URLs or filenames in it) as HTML: escaped, newlines as <br>. */
+export function plainTextToHTML(s: string): string {
+  return escapeHTML(s + '').replace(/\n/g, '<br>');
+}
+
 // lame factorization for displaying bitmaps
 // returns a > b such that a * b == x (or higher), a >= mina, b >= minb
 export function findIntegerFactors(x: number, mina: number, minb: number, aspect: number) : {a: number, b: number} {
@@ -832,14 +854,17 @@ export function lastAtOrBefore(sorted: number[], x: number): number | null {
   return best;
 }
 
-export function getCookie(name: string) : string {
-  var nameEQ = name + "=";
-  var ca = document.cookie.split(';');
-  for(var i=0;i < ca.length;i++) {
-      var c = ca[i];
-      while (c.charAt(0)==' ') c = c.substring(1,c.length);
-      if (c.indexOf(nameEQ) == 0) return c.substring(nameEQ.length,c.length);
-  }
-  return null;
+/**
+ * True if a postMessage from `origin` may be trusted as coming from our own
+ * site (`selfOrigin`, i.e. window.location.origin). Opaque origins ("null",
+ * from sandboxed iframes, data: URLs, file://) never match, since any page
+ * can produce one.
+ */
+export function isSameOriginMessage(origin: string, selfOrigin: string) : boolean {
+  return !!origin && origin !== 'null' && origin === selfOrigin;
 }
 
+/** True if a recording from `origin` may be downloaded under `filename`. */
+export function canSaveRecording(origin: string, filename: string, selfOrigin: string): boolean {
+  return !!filename && isSameOriginMessage(origin, selfOrigin);
+}

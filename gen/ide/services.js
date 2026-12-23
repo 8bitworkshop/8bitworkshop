@@ -2,7 +2,19 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.FirebaseProjectFilesystem = exports.GithubService = void 0;
 exports.getRepos = getRepos;
+exports.forgetStoredGithubToken = forgetStoredGithubToken;
+exports.hasSignedInBefore = hasSignedInBefore;
+exports.setSignedInBefore = setSignedInBefore;
+exports.scopesCover = scopesCover;
+exports.isNotFoundError = isNotFoundError;
+exports.isRateLimitError = isRateLimitError;
+exports.isValidGithubName = isValidGithubName;
+exports.isValidGithubBranch = isValidGithubBranch;
+exports.isValidGithubTreePath = isValidGithubTreePath;
 exports.parseGithubURL = parseGithubURL;
+exports.githubImportNeedsConfirm = githubImportNeedsConfirm;
+exports.gitBlobSHA = gitBlobSHA;
+exports.diffFilesAgainstTree = diffFilesAgainstTree;
 const links_1 = require("../common/links");
 const util_1 = require("../common/util");
 function getRepos() {
@@ -17,22 +29,140 @@ function getRepos() {
     }
     return repos;
 }
+// The GitHub OAuth token is kept only in memory (see GithubService), so other
+// pages on our origin, such as old releases, can't read it from storage.
+// These are the places where earlier versions saved it and its scopes.
+const OLD_TOKEN_KEY = '__github_key'; // localStorage, and before that a cookie
+const OLD_SCOPES_KEY = '__github_scopes';
+// Set if the user has signed in from this browser. Not a secret; only used to
+// word the "signing in" message.
+const SIGNED_IN_BEFORE_KEY = '__github_signed_in';
+/** Delete any GitHub token saved by an earlier version. Call at startup. */
+function forgetStoredGithubToken(storage = localStorage, doc = document) {
+    if (storage.getItem(OLD_TOKEN_KEY))
+        setSignedInBefore(true, storage);
+    storage.removeItem(OLD_TOKEN_KEY);
+    storage.removeItem(OLD_SCOPES_KEY);
+    doc.cookie = OLD_TOKEN_KEY + "=;path=/;max-age=0";
+}
+function hasSignedInBefore(storage = localStorage) {
+    return storage.getItem(SIGNED_IN_BEFORE_KEY) != null;
+}
+function setSignedInBefore(b, storage = localStorage) {
+    if (b)
+        storage.setItem(SIGNED_IN_BEFORE_KEY, 'true');
+    else
+        storage.removeItem(SIGNED_IN_BEFORE_KEY);
+}
+/** True if a token with `granted` scopes can do what `needed` allows. */
+function scopesCover(granted, needed) {
+    if (granted == null)
+        return false;
+    var list = granted.split(',').map((s) => s.trim());
+    // 'repo' is a superset of 'public_repo'
+    return list.includes('repo') || list.includes(needed);
+}
+/**
+ * True if an Octokat error is a 404. GitHub answers 404 (not 403) for a
+ * private repo the token can't see, so this may mean "needs 'repo' scope".
+ * Octokat errors carry no status field, only "... Status: 404" in the message.
+ */
+function isNotFoundError(e) {
+    return /\bStatus: 404\b/.test(String(e && e.message));
+}
+/** True if an Octokat error means we've made too many API requests (few are allowed if signed out). */
+function isRateLimitError(e) {
+    var msg = String(e && e.message);
+    return /\bStatus: (403|429)\b/.test(msg) && /rate limit/i.test(msg);
+}
+/**
+ * True if `name` is a safe GitHub owner or repository name. Octokat pastes
+ * these into API paths unescaped, so "..", "?" or "#" would redirect requests
+ * (carrying the user's token) to other API endpoints.
+ */
+function isValidGithubName(name) {
+    return /^[A-Za-z0-9_.-]+$/.test(name || '') && name != '.' && name != '..';
+}
+/**
+ * True if `branch` is safe to pass to Octokat's unescaped ref path: no URL
+ * separators/metacharacters or traversal segments (backslashes and %-escapes
+ * can turn into '/' or '..' when the URL is normalized).
+ */
+function isValidGithubBranch(branch) {
+    if (!branch || /[\\?#%\s\x00-\x1f\x7f]/.test(branch))
+        return false;
+    return branch.split('/').every((seg) => !!seg && seg != '.' && seg != '..');
+}
+/** True if `path` has no traversal segments or characters unsafe in tree lookups. */
+function isValidGithubTreePath(path) {
+    if (!path)
+        return true;
+    if (/[\\\x00-\x1f\x7f]/.test(path))
+        return false;
+    return path.split('/').every((seg) => !!seg && seg != '.' && seg != '..');
+}
 function parseGithubURL(ghurl) {
-    var toks = ghurl.split('/', 8);
+    var toks = (ghurl || '').split('/');
     if (toks.length < 5)
         return null;
-    if (toks[0] != 'https:')
+    if (toks[0] != 'https:' || toks[1] != '')
         return null;
     if (toks[2] != 'github.com')
         return null;
+    if (!isValidGithubName(toks[3]) || !isValidGithubName(toks[4]))
+        return null;
     if (toks[5] && toks[5] != 'tree')
         return null;
-    return { user: toks[3], repo: toks[4], repopath: toks[3] + '/' + toks[4], branch: toks[6], subtreepath: toks[7] };
+    if (toks[5] == 'tree' && toks[6] && !isValidGithubBranch(toks[6]))
+        return null;
+    // ignore trailing slashes, e.g. tree/main/sub/
+    var subtreepath = toks.length > 7 ? toks.slice(7).join('/').replace(/\/+$/, '') : undefined;
+    if (subtreepath && !isValidGithubTreePath(subtreepath))
+        return null;
+    return { user: toks[3], repo: toks[4], repopath: toks[3] + '/' + toks[4], branch: toks[6], subtreepath: subtreepath };
+}
+/**
+ * True if opening `ghurl` (from a ?githubURL= link) should ask the user before
+ * importing: a link alone shouldn't load someone else's code into the IDE.
+ * Not for invalid URLs (the import reports those) or repos already imported
+ * (the import asks before replacing their local files).
+ */
+function githubImportNeedsConfirm(ghurl, repos) {
+    var urlparse = parseGithubURL(ghurl);
+    return !!urlparse && !repos[urlparse.repopath];
+}
+/** The git object ID of a blob with this content: SHA-1 of "blob <size>\0<content>". */
+async function gitBlobSHA(data) {
+    var bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+    var header = new TextEncoder().encode('blob ' + bytes.length + '\0');
+    var buf = new Uint8Array(header.length + bytes.length);
+    buf.set(header);
+    buf.set(bytes, header.length);
+    var digest = new Uint8Array(await crypto.subtle.digest('SHA-1', buf));
+    return Array.from(digest).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+/** Files that are new or differ from the blobs in a (recursive) git tree listing. */
+async function diffFilesAgainstTree(files, tree) {
+    var shas = {};
+    for (var entry of tree) {
+        if (entry.type == 'blob')
+            shas[entry.path] = entry.sha;
+    }
+    var changes = [];
+    for (var file of files) {
+        var old = shas[file.path];
+        if (!old)
+            changes.push({ file, status: 'added' });
+        else if (old != await gitBlobSHA(file.data))
+            changes.push({ file, status: 'modified' });
+    }
+    return changes;
 }
 class GithubService {
-    constructor(githubCons, githubToken, store, project) {
+    constructor(githubCons, githubToken, githubScopes, store, project) {
         this.githubCons = githubCons;
         this.githubToken = githubToken;
+        this.githubScopes = githubScopes;
         this.store = store;
         this.project = project;
         this.recreateGithub();
@@ -40,35 +170,79 @@ class GithubService {
     recreateGithub() {
         this.github = new this.githubCons({ token: this.githubToken });
     }
-    login() {
-        // already logged in? return immediately
-        if (this.githubToken && this.githubToken.length) {
-            return new Promise((yes, no) => {
-                yes();
-            });
-        }
+    /** True if we have a token that can do what `scope` allows. */
+    hasScope(scope) {
+        return !!(this.githubToken && this.githubToken.length) && scopesCover(this.githubScopes, scope);
+    }
+    /**
+     * Sign in, asking only for `scope`. Public repos need just 'public_repo';
+     * ask for 'repo' (all private repos, read/write) only when it's needed.
+     * If the current token already covers `scope`, returns immediately.
+     */
+    async login(scope = 'public_repo') {
+        if (this.hasScope(scope))
+            return;
         // login via popup
         var provider = new firebase.auth.GithubAuthProvider();
-        provider.addScope('repo');
-        return firebase.auth().signInWithPopup(provider).then((result) => {
-            this.githubToken = result.credential.accessToken;
-            var user = result.user;
-            this.recreateGithub();
-            document.cookie = "__github_key=" + this.githubToken + ";path=/;max-age=31536000";
-            console.log("Stored GitHub OAUTH key");
-        });
+        provider.addScope(scope);
+        var result;
+        try {
+            result = await firebase.auth().signInWithPopup(provider);
+        }
+        catch (e) {
+            if (e.code != 'auth/popup-blocked' || !this.onPopupBlocked || !await this.onPopupBlocked())
+                throw e;
+            result = await firebase.auth().signInWithPopup(provider);
+        }
+        this.githubToken = result.credential.accessToken;
+        // GitHub may grant a different set than requested (a returning user keeps
+        // earlier grants; a user can also decline some), so ask what we got
+        this.githubScopes = await this.fetchGrantedScopes(scope);
+        this.recreateGithub();
+        setSignedInBefore(true);
+        console.log("Signed in to GitHub, scopes: " + this.githubScopes);
+    }
+    /**
+     * Run a GitHub operation; if it fails in a way that signing in might fix,
+     * and `askUser()` agrees, sign in and retry once:
+     * - 404 and our token can't see private repos: the repo may be private, so
+     *   sign in with 'repo' scope. (We use only 'public_repo' by default.)
+     * - rate limited while signed out: signing in raises the limit.
+     */
+    async withRepoAccess(op, askUser) {
+        try {
+            return await op();
+        }
+        catch (e) {
+            var scope = isNotFoundError(e) ? 'repo' : isRateLimitError(e) ? 'public_repo' : null;
+            if (!scope || this.hasScope(scope) || !await askUser(scope))
+                throw e;
+            await this.login(scope);
+            return await op();
+        }
+    }
+    /** Scopes of the current token, from the X-OAuth-Scopes response header. */
+    async fetchGrantedScopes(requested) {
+        try {
+            var resp = await fetch('https://api.github.com/user', {
+                headers: { Authorization: 'token ' + this.githubToken }
+            });
+            var scopes = resp.headers.get('X-OAuth-Scopes');
+            if (scopes != null)
+                return scopes;
+        }
+        catch (e) {
+            console.log("could not fetch GitHub token scopes: " + e);
+        }
+        return requested; // best guess
     }
     logout() {
-        // already logged out? return immediately
-        if (!(this.githubToken && this.githubToken.length)) {
-            return new Promise((yes, no) => {
-                yes();
-            });
-        }
-        // logout
+        // sign out even if we have no token, since Firebase remembers its own
+        // session across page loads
         return firebase.auth().signOut().then(() => {
-            document.cookie = "__github_key=;path=/;max-age=0";
+            setSignedInBefore(false);
             this.githubToken = null;
+            this.githubScopes = null;
             this.recreateGithub();
         });
     }
@@ -89,11 +263,21 @@ class GithubService {
         }
         // use saved branch, or load default from rpo
         var saved = getRepos()[urlparse.repopath];
-        var branch = urlparse.branch || (saved && saved.branch);
+        var savedBranch = saved && saved.branch;
+        if (savedBranch && !isValidGithubBranch(savedBranch))
+            savedBranch = null;
+        var branch = urlparse.branch || savedBranch;
         var repo = this.github.repos(urlparse.user, urlparse.repo);
+        var isPrivate = saved && saved.private;
         if (1 || branch == null) {
             try {
-                branch = (await repo.fetch()).defaultBranch || "master";
+                var info = await repo.fetch();
+                branch = info.defaultBranch || "master";
+                isPrivate = !!info.private;
+                // remember, so next time we can ask for the right scope up front
+                if (saved && !!saved.private != isPrivate) {
+                    localStorage.setItem('__repo__' + urlparse.repopath, JSON.stringify(Object.assign(Object.assign({}, saved), { private: isPrivate })));
+                }
             }
             catch (e) {
                 console.log("could not fetch default branch: " + e);
@@ -107,6 +291,7 @@ class GithubService {
             reponame: urlparse.repo,
             repopath: urlparse.repopath,
             branch: branch,
+            private: isPrivate,
             subtreepath: urlparse.subtreepath,
             prefix: '', //this.getPrefix(urlparse.user, urlparse.repo),
             repo: repo,
@@ -119,6 +304,9 @@ class GithubService {
         var sess;
         return this.getGithubSession(ghurl).then((session) => {
             sess = session;
+            if (!isValidGithubBranch(sess.branch)) {
+                throw new Error("Invalid branch name.");
+            }
             return sess.repo.git.refs.heads(sess.branch).fetch();
         })
             .then((head) => {
@@ -150,7 +338,8 @@ class GithubService {
                 branch: sess.branch,
                 platform_id: sess.platform_id,
                 mainPath: sess.mainPath,
-                sha: sess.sha
+                sha: sess.sha,
+                private: sess.private
             };
             console.log('storing', repodata);
             localStorage.setItem(key, JSON.stringify(repodata));
@@ -242,6 +431,7 @@ class GithubService {
             return this.pull(ghurl);
         });
     }
+    // caller must login(isprivate ? 'repo' : 'public_repo') first
     publish(reponame, desc, license, isprivate) {
         var repo;
         var platform_id = this.project.platform_id;
@@ -266,67 +456,68 @@ class GithubService {
             return this.getGithubSession(repo.htmlUrl);
         });
     }
-    commit(ghurl, message, files) {
-        var sess;
+    /**
+     * Find which `files` differ from the repository's HEAD, without uploading
+     * anything, so the user can confirm before any data reaches GitHub. (Blobs
+     * created and then abandoned stay fetchable by SHA in public repos.)
+     * Returns the session to pass to commit(), and the changed files.
+     */
+    async previewCommit(ghurl, files) {
+        var sess = await this.getGithubHEADTree(ghurl);
+        if (sess.subtreepath) {
+            throw Error("Sorry, right now you can only commit files to the root directory of a repository.");
+        }
+        // whole tree, so files in subdirectories (e.g. bin/) are compared too
+        var fulltree = await sess.repo.git.trees(sess.sha).fetch({ recursive: 1 });
+        // (if GitHub truncates a huge tree, unlisted files just show as "added")
+        var changes = await diffFilesAgainstTree(files, fulltree.tree);
+        return { sess, changes };
+    }
+    /** Commit `files` on top of the HEAD that previewCommit() saw; push() publishes it. */
+    async commit(sess, message, files) {
         if (!message) {
             message = "updated from 8bitworkshop.com";
         }
-        return this.getGithubHEADTree(ghurl).then((session) => {
-            sess = session;
-            if (sess.subtreepath) {
-                throw Error("Sorry, right now you can only commit files to the root directory of a repository.");
+        var blobs = await Promise.all(files.map((file) => {
+            if (typeof file.data === 'string') {
+                return sess.repo.git.blobs.create({
+                    content: file.data,
+                    encoding: 'utf-8'
+                });
             }
-            return Promise.all(files.map((file) => {
-                if (typeof file.data === 'string') {
-                    return sess.repo.git.blobs.create({
-                        content: file.data,
-                        encoding: 'utf-8'
-                    });
-                }
-                else {
-                    return sess.repo.git.blobs.create({
-                        content: btoa((0, util_1.byteArrayToString)(file.data)),
-                        encoding: 'base64'
-                    });
-                }
-            }));
-        }).then((blobs) => {
-            return sess.repo.git.trees.create({
-                tree: files.map((file, index) => {
-                    return {
-                        path: file.path,
-                        mode: '100644',
-                        type: 'blob',
-                        sha: blobs[index]['sha']
-                    };
-                }),
-                base_tree: sess.tree.sha
-            });
-        }).then((newtree) => {
-            return sess.repo.git.commits.create({
-                message: message,
-                tree: newtree.sha,
-                parents: [
-                    sess.head.object.sha
-                ]
-            });
-        }).then((commit1) => {
-            return sess.repo.commits(commit1.sha).fetch();
-        }).then((commit) => {
-            sess.commit = commit;
-            return sess;
+            else {
+                return sess.repo.git.blobs.create({
+                    content: btoa((0, util_1.byteArrayToString)(file.data)),
+                    encoding: 'base64'
+                });
+            }
+        }));
+        var newtree = await sess.repo.git.trees.create({
+            tree: files.map((file, index) => {
+                return {
+                    path: file.path,
+                    mode: '100644',
+                    type: 'blob',
+                    sha: blobs[index]['sha']
+                };
+            }),
+            base_tree: sess.tree.sha
         });
+        var commit1 = await sess.repo.git.commits.create({
+            message: message,
+            tree: newtree.sha,
+            parents: [
+                sess.head.object.sha
+            ]
+        });
+        sess.commit = await sess.repo.commits(commit1.sha).fetch();
+        return sess;
     }
     push(sess) {
         return sess.head.update({
             sha: sess.commit.sha
         }).then((update) => {
             return sess;
-        });
-    }
-    deleteRepository(ghurl) {
-        return this.getGithubSession(ghurl).then((session) => {
-            return session.repo.remove();
         });
     }
 }

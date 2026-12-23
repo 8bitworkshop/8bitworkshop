@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.ColecoVision_PRESETS = void 0;
 const coleco_1 = require("../machine/coleco");
 const baseplatform_1 = require("../common/baseplatform");
+const toolselect_1 = require("../common/toolselect");
 const emu_1 = require("../common/emu");
 const mameplatform_1 = require("../common/mameplatform");
 exports.ColecoVision_PRESETS = [
@@ -20,10 +21,13 @@ exports.ColecoVision_PRESETS = [
     { id: 'siegegame.c', name: 'Siege Game' },
     { id: 'shoot.c', name: 'Solarian Game' },
     { id: 'climber.c', name: 'Climber Game' },
+    { id: 'hello.bas', name: 'Hello World (CVBasic)', category: 'CVBasic' },
+    { id: 'happy_face.bas', name: 'Bouncing Face (CVBasic)' },
 ];
 class ColecoVisionPlatform extends baseplatform_1.BaseZ80MachinePlatform {
     constructor() {
         super(...arguments);
+        this.getToolForFilename = toolselect_1.getToolForFilename_coleco;
         // TODO loadBIOS(bios)	{ this.machine.loadBIOS(a); }
         this.getMemoryMap = function () {
             return { main: [
@@ -34,6 +38,7 @@ class ColecoVisionPlatform extends baseplatform_1.BaseZ80MachinePlatform {
     }
     newMachine() { return new coleco_1.ColecoVision(); }
     getPresets() { return exports.ColecoVision_PRESETS; }
+    getDefaultExtensions() { return [...super.getDefaultExtensions(), ".bas"]; }
     readAddress(a) { return this.machine.read(a); }
     readVRAMAddress(a) { return this.machine.readVRAMAddress(a); }
     showHelp() {
@@ -44,7 +49,7 @@ class ColecoVisionPlatform extends baseplatform_1.BaseZ80MachinePlatform {
 class ColecoVisionMAMEPlatform extends mameplatform_1.BaseMAMEZ80Platform {
     constructor() {
         super(...arguments);
-        this.getToolForFilename = baseplatform_1.getToolForFilename_z80;
+        this.getToolForFilename = toolselect_1.getToolForFilename_coleco;
     }
     start() {
         this.startModule(this.mainElement, {
@@ -65,7 +70,7 @@ class ColecoVisionMAMEPlatform extends mameplatform_1.BaseMAMEZ80Platform {
         this.loadRegion(":coleco_cart:rom", data);
     }
     getPresets() { return exports.ColecoVision_PRESETS; }
-    getDefaultExtensions() { return [".c", ".ns", ".s", ".scc", ".sgb", ".z", ".wiz"]; }
+    getDefaultExtensions() { return [".c", ".ns", ".s", ".scc", ".sgb", ".z", ".wiz", ".bas"]; }
 }
 ///
 emu_1.PLATFORMS['coleco.mame'] = ColecoVisionMAMEPlatform;

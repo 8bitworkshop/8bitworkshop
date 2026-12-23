@@ -6,23 +6,48 @@ exports.setAudioStreamFactory = setAudioStreamFactory;
 exports.isAudioBlocked = isAudioBlocked;
 exports.onAudioStateChange = onAudioStateChange;
 exports.resumeAudioContext = resumeAudioContext;
+exports.isAudioMuted = isAudioMuted;
+exports.setAudioMuted = setAudioMuted;
+exports.onAudioMuteChange = onAudioMuteChange;
+// MasterAudio drives a TSS MasterChannel. It used to let TSS's AudioLooper own
+// a second AudioContext and pull samples from it; now it is a pull source for
+// the same SampleAudio graph every other platform uses, so there is one Web
+// Audio setup to unlock, pause and mute.
 class MasterAudio {
     constructor() {
         this.master = new MasterChannel();
+        this.masterRate = 0;
     }
     start() {
-        if (!this.looper) {
-            this.looper = new AudioLooper(512);
-            this.looper.setChannel(this.master);
-            this.looper.activate();
-            // AudioLooper makes its own AudioContext and never resumes it
-            resumeAudioContext(this.looper.audioContext);
+        if (!this.output) {
+            this.output = new SampledAudio(44100);
+            this.output.setPullSource((samples) => this.pull(samples));
         }
+        this.output.start();
+        this.syncSampleRate();
     }
     stop() {
-        if (this.looper) {
-            this.looper.setChannel(null);
-            this.looper = null;
+        this.output && this.output.stop();
+    }
+    syncSampleRate() {
+        const rate = this.output && this.output.sampleRate;
+        if (rate && rate !== this.masterRate) {
+            this.masterRate = rate;
+            this.master.setSampleRate(rate);
+        }
+    }
+    pull(samples) {
+        this.syncSampleRate();
+        // MasterChannel produces interleaved stereo Int32 samples; AudioLooper
+        // took the left channel and divided by 32768, and so do we.
+        const length = samples.length * 2;
+        if (this.master.bufferLength !== length) {
+            this.master.setBufferLength(length);
+        }
+        this.master.generate(length);
+        const buffer = this.master.getBuffer();
+        for (let i = 0; i < samples.length; i++) {
+            samples[i] = buffer[i * 2] / 32768;
         }
     }
 }
@@ -440,6 +465,33 @@ function resumeAudioContext(ctx) {
     for (const ev of audioUnlockEvents)
         document.addEventListener(ev, onGesture, true);
 }
+// Mute is global: a platform can have more than one output (apple2's speaker
+// and Mockingboard, or two SampleAudio instances across a restart), and the
+// button should silence all of them. Every Web Audio graph registers its gain
+// node here as it is created, and new graphs pick up the current state.
+let audioMuted = false;
+const audioMuteGains = new Set();
+const audioMuteListeners = new Set();
+/** True when the IDE's audio output is muted. */
+function isAudioMuted() {
+    return audioMuted;
+}
+/** Mute or unmute every audio output. */
+function setAudioMuted(muted) {
+    muted = !!muted;
+    if (muted === audioMuted)
+        return;
+    audioMuted = muted;
+    for (const node of audioMuteGains)
+        node.gain.value = muted ? 0 : 1;
+    for (const listener of Array.from(audioMuteListeners))
+        listener();
+}
+/** Subscribe to mute changes. Returns an unsubscribe function. */
+function onAudioMuteChange(listener) {
+    audioMuteListeners.add(listener);
+    return () => { audioMuteListeners.delete(listener); };
+}
 var SampleAudio = function (clockfreq) {
     var self = this;
     var sfrac, sinc, accum;
@@ -534,11 +586,25 @@ var SampleAudio = function (clockfreq) {
         self.mixerNode.onaudioprocess = mix;
         // compressor for a bit of volume boost, helps with multich tunes
         self.compressorNode = self.context.createDynamicsCompressor();
+        // a single gain node the mute button controls (see setAudioMuted)
+        self.gainNode = self.context.createGain();
+        self.gainNode.gain.value = audioMuted ? 0 : 1;
+        audioMuteGains.add(self.gainNode);
         // patch up some cables :)
         self.mixerNode.connect(self.filterNode);
         self.filterNode.connect(self.compressorNode);
-        self.compressorNode.connect(self.context.destination);
+        self.compressorNode.connect(self.gainNode);
+        self.gainNode.connect(self.context.destination);
     }
+    /**
+     * Pull samples from a source instead of waiting for feedSample().
+     * The ScriptProcessor callback fills `samples` on demand; MasterAudio uses
+     * this to drive a TSS MasterChannel through the same graph as every other
+     * platform.
+     */
+    this.setPullSource = function (source) {
+        self.callback = source;
+    };
     this.start = function () {
         if (self.stream)
             return; // streaming already; start() is called again on resume
@@ -597,6 +663,10 @@ var SampleAudio = function (clockfreq) {
         bufpos = 0; // drop any partly-filled chunk so a resume doesn't replay it
     };
     this.close = function () {
+        if (self.gainNode) {
+            audioMuteGains.delete(self.gainNode);
+            self.gainNode = null;
+        }
         if (this.context) {
             this.context.close();
             this.context = null;
@@ -705,6 +775,13 @@ class SampledAudio {
     }
     feedSample(value, count) {
         this.sa.feedSample(value, count);
+    }
+    /**
+     * Fill samples from a source on demand instead of calling feedSample().
+     * Used by MasterAudio to drive TSS's pull-based MasterChannel.
+     */
+    setPullSource(source) {
+        this.sa.setPullSource(source);
     }
     start() {
         this.sa.start();

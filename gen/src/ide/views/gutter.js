@@ -3,7 +3,6 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.currentPcMarker = exports.statusMarkers = exports.errorMarkers = exports.breakpointMarkers = exports.clock = exports.bytes = exports.offset = void 0;
 const state_1 = require("@codemirror/state");
 const view_1 = require("@codemirror/view");
-const util_1 = require("../../common/util");
 const breakpoints_1 = require("../breakpoints");
 const setOffset = state_1.StateEffect.define();
 const setBytes = state_1.StateEffect.define();
@@ -27,7 +26,7 @@ const offsetField = state_1.StateField.define({
                 for (let [line, val] of map.entries()) {
                     if (line >= 1 && line <= tr.state.doc.lines) {
                         const pos = tr.state.doc.line(line).from;
-                        ranges.push(new OffsetMarker((0, util_1.hex)(val, 4)).range(pos));
+                        ranges.push(new OffsetMarker(val).range(pos));
                     }
                 }
                 value = state_1.RangeSet.of(ranges, true);
@@ -107,7 +106,7 @@ const errorField = state_1.StateField.define({
                 for (let [line, info] of map.entries()) {
                     if (line >= 1 && line <= tr.state.doc.lines) {
                         const pos = tr.state.doc.line(line).from;
-                        ranges.push(new ErrorMarker(line, info.msg, info.warning).range(pos));
+                        ranges.push(new ErrorMarker(line, info.msg, info.warning, info.help, info.topic).range(pos));
                     }
                 }
                 value = state_1.RangeSet.of(ranges, true);
@@ -192,20 +191,25 @@ class BreakpointMarker extends view_1.GutterMarker {
 const BREAKPOINT_MARKER = new BreakpointMarker(true);
 const DISABLED_BREAKPOINT_MARKER = new BreakpointMarker(false);
 class ErrorMarker extends view_1.GutterMarker {
-    constructor(line, msg, warning) {
+    constructor(line, msg, warning, help, topic) {
         super();
         this.line = line;
         this.msg = msg;
         this.warning = warning;
+        this.help = help;
+        this.topic = topic;
     }
     toDOM() {
         const span = document.createElement("span");
         span.className = this.warning ? "gutter-warning" : "gutter-error";
         span.innerHTML = this.warning ? "⚠" : "ⓧ";
-        span.title = this.msg;
+        span.title = [this.msg, ...(this.help || []).map((h) => "= help: " + h)].join("\n");
         return span;
     }
-    eq(other) { return this.line == other.line && this.msg == other.msg && this.warning == other.warning; }
+    eq(other) {
+        return this.line == other.line && this.msg == other.msg && this.warning == other.warning
+            && this.topic == other.topic && this.help === other.help;
+    }
 }
 const CURRENT_PC_PLACEHOLDER_MARKER = new class extends view_1.GutterMarker {
     toDOM() {
@@ -256,28 +260,41 @@ const statusGutter = (0, view_1.gutter)({
         return otherMarkers.length === 0 ? BREAKPOINT_PLACEHOLDER_MARKER : null;
     },
     markers: v => {
-        const errorMarkers = v.state.field(errorField);
-        if (errorMarkers.size > 0) {
-            return errorMarkers;
-        }
-        return v.state.field(breakpointField);
+        const errors = v.state.field(errorField);
+        const breakpoints = v.state.field(breakpointField);
+        // Show both: a warning/error must not hide the breakpoints (or make
+        // them impossible to toggle), and toggling a breakpoint must not
+        // discard the build's warnings.
+        if (errors.size == 0)
+            return breakpoints;
+        if (breakpoints.size == 0)
+            return errors;
+        return state_1.RangeSet.join([errors, breakpoints]);
     },
     initialSpacer: () => new ErrorMarker(0, "ⓧ"), // "ⓧ" is wider than "●".
     domEventHandlers: {
-        click(view, line) {
+        click(view, line, event) {
+            const target = event.target;
             const errorMarkers = view.state.field(errorField);
-            if (errorMarkers.size > 0) {
+            // Clicking the diagnostic icon shows its message; anywhere else in
+            // the status gutter toggles a breakpoint (even when this file has
+            // errors/warnings elsewhere).
+            if (target && target.closest && target.closest(".gutter-error, .gutter-warning")) {
                 const pos = line.from;
                 let msg = "";
                 let warning = false;
+                let help;
+                let topic;
                 errorMarkers.between(pos, pos, (from, to, marker) => {
                     msg = marker.msg;
                     warning = marker.warning === true;
+                    help = marker.help;
+                    topic = marker.topic;
                 });
                 if (msg) {
                     const lineNum = view.state.doc.lineAt(line.from).number;
                     view.dispatch({
-                        effects: showErrorMessage.of({ line: lineNum, msg, warning, toggle: true })
+                        effects: showErrorMessage.of({ line: lineNum, msg, warning, help, topic, toggle: true })
                     });
                 }
             }

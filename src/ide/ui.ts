@@ -4,28 +4,32 @@
 import * as localforage from "localforage";
 import { BaseDebugPlatform, DebugEvalCondition, DebugSymbols, EmuState, isDebuggable, Platform, Preset } from "../common/baseplatform";
 import { EmuHalt, PLATFORMS, setHaltHandler } from "../common/emu";
-import { BOOKS, bookFor } from "../common/books";
+import { BOOKS, bookFor, firstVisitDemo } from "../common/books";
 import { PLATFORM_CONTROLS } from "../common/controls";
-import { isAudioBlocked, onAudioStateChange } from "../common/audio";
+import { isAudioBlocked, isAudioMuted, onAudioMuteChange, onAudioStateChange, setAudioMuted } from "../common/audio";
 import { installHDLHost } from "./hdlhost";
 import { StateRecorderImpl } from "../common/recorder";
 import {
-  arrayCompare, byteArrayToUTF8, bytesToFileData, decodeQueryString, getBasePlatform, getCookie, getFilenameForPath, getFilenamePrefix,
-  getRootBasePlatform, getWithBinary, hex, highlightDifferences, isProbablyBinary, isProductionHost, loadScript, parseBool, stringToByteArray
+  arrayCompare, byteArrayToUTF8, bytesToFileData, decodeQueryString, escapeHTML, getBasePlatform, getFilenameForPath, getFilenamePrefix,
+  getRootBasePlatform, getWithBinary, hex, highlightDifferences, isProbablyBinary, isProductionHost, loadScript, parseBool, plainTextToHTML,
+  stringToByteArray
 } from "../common/util";
-import { getSkeletonName, getPlatformToolHelpURL, getToolMeta, getToolVersionLabel, TOOL_META } from "../common/toolmeta";
+import { getEditorStyleForFilename, getSkeletonName, getPlatformToolHelpURL, getToolMeta, getToolVersionLabel, TOOL_META } from "../common/toolmeta";
+import { getAppVersionLabel } from "../common/version";
 import { PLATFORM_PARAMS } from "../worker/platforms";
 import { hasErrors } from "../worker/listingutils";
 import { CodeListingMap, FileData, WorkerError, WorkerResult, isErrorResult } from "../common/workertypes";
+import { sourceLineStartPCs } from "../common/projectcore";
 import { reportErrorToServer, reportInternalError } from "./errorreport";
 import { importPlatform } from "../platform/_index";
 import { alertError, alertInfo, fatalError, setWaitDialog } from "./dialogs";
 import { openSettings, loadSettings } from "./settings";
 import { getPersistStatusMessage, getQuotaExceededMessage, requestPersistentStorage } from "./storage";
 import { CodeProject, createNewPersistentStore, LocalForageFilesystem, OverlayFilesystem, ProjectFilesystem, WebPresetsFileSystem } from "./project";
-import { getRepos, parseGithubURL } from "./services";
+import { forgetStoredGithubToken, getRepos, parseGithubURL } from "./services";
+import { getPresetFilters, getPresetFilterLabel, resolvePresetFilter, PresetFilter, PRESET_FILTER_ALL, PRESET_FILTER_LOCAL_FILES, PRESET_FILTER_REPOSITORIES } from "./presetfilter";
 import { _downloadAllFilesZipFile, _downloadCassetteFile, _downloadProjectZipFile, _downloadROMImage, _downloadSourceFile, _downloadSymFile, _getCassetteFunction, _recordVideo, _shareEmbedLink } from "./shareexport";
-import { _importProjectFromGithub, _loginToGithub, _logoutOfGithub, _publishProjectToGithub, _pullProjectFromGithub, _pushProjectToGithub, _removeRepository, importProjectFromGithub } from "./sync";
+import { _importProjectFromGithub, _loginToGithub, _logoutOfGithub, _publishProjectToGithub, _pullProjectFromGithub, _pushProjectToGithub, _removeRepository, confirmGithubImport, importProjectFromGithub } from "./sync";
 import { Toolbar } from "./toolbar";
 import { Shortcut, initShortcutBar, setGlobalShortcutsFn, setViewShortcutsFn, setBarVisible, refreshShortcutBar } from "./shortcutbar";
 import { openSearchDialog } from "./search/searchview";
@@ -35,6 +39,7 @@ import { AssetEditorView } from "./views/asseteditor";
 import { isMobileDevice } from "./views/baseviews";
 import { AddressHeatMapView, BinaryFileView, BreakpointsView, MemoryMapView, MemoryView, ProbeLogView, ProbeSymbolView, RasterStackMapView, ScanlineIOView, VRAMMemoryView } from "./views/debugviews";
 import { DisassemblerView, HeaderView, ListingView, PC_LINE_LOOKAHEAD, SourceEditor, setUppercaseOnly } from "./views/editors";
+import { appendErrorHelp, appendErrorText } from "./views/errormarkup";
 import { HELP_TOPICS, HelpView, helpDescriptionForView, helpTopicForView } from "./views/helpview";
 import { elementHelpTopicForFocus } from "./helptopics";
 import { CallGraphView, DebugBrowserView } from "./views/treeviews";
@@ -47,6 +52,7 @@ import { findListingLocation as findListingLocationPure } from "./search/listing
 import DOMPurify = require("dompurify");
 
 // external libs (TODO)
+declare var __BUILD_ID__: string; // defined by scripts/build.mjs
 declare var Tour;
 declare var $: JQueryStatic; // use browser jquery
 
@@ -96,6 +102,7 @@ var tabPausedEmulator = false;	// did a tab switch (mobile tab mode) pause the e
 var debugSessionActive: boolean;	// has the user entered a debug session? (drives debug shortcut chips)
 var current_output: any;     // current ROM (or other object)
 var current_preset: Preset;	// current preset object (if selected)
+var selectedPresetFilter: string;	// category filter for the project selector
 var store: LocalForage;			// persistent store
 
 const isElectron = parseBool(qs.electron);
@@ -132,7 +139,10 @@ export function getWorkerParams() {
 
 function newWorker(): Worker {
   // TODO: return new Worker("https://8bitworkshop.com.s3-website-us-east-1.amazonaws.com/dev/gen/worker/bundle.js");
-  return new Worker("./gen/worker/bundle.js");
+  // The build id in the query string makes Firefox refetch the bundle after a
+  // rebuild (hard reload doesn't cover workers); the worker reuses it for its
+  // own fetches via cacheBust().
+  return new Worker("./gen/worker/bundle.js" + (typeof __BUILD_ID__ != 'undefined' ? '?v=' + __BUILD_ID__ : ''));
 }
 
 const hasLocalStorage: boolean = function () {
@@ -168,11 +178,21 @@ class UserPrefs {
   getLastPreset() {
     return hasLocalStorage && !isEmbed && localStorage.getItem("__lastid_" + store_id);
   }
+  setPresetFilter(id: string) {
+    if (hasLocalStorage && !isEmbed) localStorage.setItem("__presetfilter_" + platform_id, id);
+  }
+  getPresetFilter() {
+    return hasLocalStorage && !isEmbed && localStorage.getItem("__presetfilter_" + platform_id);
+  }
   getLastPlatformID() {
     return hasLocalStorage && !isEmbed && localStorage.getItem("__lastplatform");
   }
   getLastRepoID(platform: string) {
     return hasLocalStorage && !isEmbed && platform && localStorage.getItem("__lastrepo_" + platform);
+  }
+  // no platform has ever been loaded in this browser, so this is a first launch
+  isFirstVisit() {
+    return hasLocalStorage && !isEmbed && !localStorage.getItem("__lastplatform");
   }
   shouldCompleteTour() {
     return hasLocalStorage && !isEmbed && !localStorage.getItem("8bitworkshop.hello");
@@ -309,12 +329,26 @@ function newDropdownListItem(id, text) {
 // entry (alongside the listings) so it shows in the window list.
 var openHeaderViews: string[] = [];
 
-export function openHeaderFile(fn: string) {
+function registerHeaderView(fn: string) {
   if (!openHeaderViews.includes(fn)) {
     openHeaderViews.push(fn);
     projectWindows.setCreateFunc('#headerview/' + fn, () => new HeaderView(fn));
     refreshWindowList();
   }
+}
+
+// urust's debug info names the embedded rs8 modules `rs8/<module>.rs`; the
+// editor opens them as `<module>.rs` (see the tool's includeDirs). The debugger
+// needs their window to show a stop or a breakpoint inside one.
+function headerWindowForListing(lstfn: string): string | null {
+  if (!lstfn.startsWith('rs8/') || current_project.getFile(lstfn) != null) return null;
+  var fn = lstfn.substring('rs8/'.length);
+  registerHeaderView(fn);
+  return '#headerview/' + fn;
+}
+
+export function openHeaderFile(fn: string) {
+  registerHeaderView(fn);
   var hash = '#headerview/' + fn;
   if (window.location.hash !== hash) {
     window.location.hash = hash.substring(1);
@@ -355,7 +389,8 @@ function refreshWindowList() {
     if (tool == 'dasm' && path.endsWith(".h") && getCurrentMainFilename().endsWith(".c")) {
       tool = 'cc65';
     }
-    var mode = tool && getToolMeta(tool)?.editorStyle;
+    var meta = tool && getToolMeta(tool);
+    var mode = meta && getEditorStyleForFilename(path, meta);
     return new SourceEditor(path, mode);
   }
 
@@ -522,7 +557,7 @@ async function loadProject(preset_id: string) {
     await loadMainWindow(preset_id);
     // don't alert if we selected "new file" unless there's a problem
     if (!qs.newfile) {
-      alertInfo("Could not find file \"" + preset_id + "\"<br><br>" +
+      alertInfo("Could not find file \"" + preset_id + "\"\n\n" +
         "Creating new " + (skel ? tool : "blank") + " file.");
     } else if (!skel && !tool) {
       alertError("No build tool for \"" + preset_id + "\" on this platform; project will not build.");
@@ -657,7 +692,7 @@ function handleFileUpload(files: FileList) {
       } else {
         qs.file = files[0].name;
         bootbox.confirm({
-          message: "Open '" + DOMPurify.sanitize(qs.file) + "' as main project file?",
+          message: "Open '" + escapeHTML(qs.file) + "' as main project file?",
           buttons: {
             confirm: { label: "Open As New Project" },
             cancel: { label: "Include/Link With Project Later" },
@@ -715,7 +750,7 @@ async function _openLocalDirectory(e) {
 
 async function promptUser(message: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    bootbox.prompt(DOMPurify.sanitize(message), (result) => {
+    bootbox.prompt(plainTextToHTML(message), (result) => {
       resolve(result);
     });
   });
@@ -804,7 +839,7 @@ function _revertFile(e) {
         else alertError("Can only revert built-in examples.");
         return;
       }
-      bootbox.confirm("Reset '" + DOMPurify.sanitize(fn) + "' to default?", (ok) => {
+      bootbox.confirm("Reset '" + escapeHTML(fn) + "' to default?", (ok) => {
         if (ok) {
           if (isBinary) {
             wnd.setData(data as Uint8Array);
@@ -824,7 +859,7 @@ function _deleteFile(e) {
   var wnd = projectWindows.getActive();
   if (wnd && wnd.getPath) {
     var fn = projectWindows.getActiveID();
-    bootbox.confirm("Delete '" + DOMPurify.sanitize(fn) + "'?", (ok) => {
+    bootbox.confirm("Delete '" + escapeHTML(fn) + "'?", (ok) => {
       if (ok) {
         store.removeItem(fn).then(() => {
           // if we delete what is selected
@@ -848,7 +883,7 @@ function _renameFile(e) {
   if (wnd && wnd.getPath && current_project.getFile(wnd.getPath())) {
     var fn = projectWindows.getActiveID();
     bootbox.prompt({
-      title: "Rename '" + DOMPurify.sanitize(fn) + "' to?",
+      title: "Rename '" + escapeHTML(fn) + "' to?",
       value: fn,
       callback: (newfn) => {
         var data = current_project.getFile(wnd.getPath());
@@ -873,15 +908,19 @@ function _renameFile(e) {
 
 
 
-function populateExamples(sel) {
+function populateExamples(sel, filter: string, groupLabel: string) {
   let files = {};
   let optgroup;
   const PRESETS = platform.getPresets ? platform.getPresets() : [];
   for (var i = 0; i < PRESETS.length; i++) {
     var preset = PRESETS[i];
+    if (filter != PRESET_FILTER_ALL && preset.category != filter) continue;
     var name = preset.chapter ? (preset.chapter + ". " + preset.name) : preset.name;
     var isCurrentPreset = preset.id == current_project.mainPath;
-    if (preset.category) {
+    if (groupLabel) {
+      // a filter shows one group, labelled with the filter
+      if (!optgroup) optgroup = $("<optgroup />").attr('label', groupLabel).appendTo(sel);
+    } else if (preset.category) {
       optgroup = $("<optgroup />").attr('label', 'Examples: ' + preset.category).appendTo(sel);
     } else if (!optgroup) {
       optgroup = $("<optgroup />").attr('label', 'Examples').appendTo(sel);
@@ -893,25 +932,32 @@ function populateExamples(sel) {
   return files;
 }
 
-function populateRepos(sel) {
+function getPlatformRepos() {
+  const repos = [];
   if (hasLocalStorage && !isElectron) {
-    var n = 0;
-    var repos = getRepos();
-    if (repos) {
-      let optgroup = $("<optgroup />").attr('label', 'Repositories').appendTo(sel);
-      for (let repopath in repos) {
-        var repo = repos[repopath];
+    var allrepos = getRepos();
+    if (allrepos) {
+      for (let repopath in allrepos) {
+        var repo = allrepos[repopath];
         if (repo.platform_id && getBasePlatform(repo.platform_id) == getBasePlatform(platform_id)) {
-          optgroup.append($("<option />").val(repo.url).text(repo.url.substring(repo.url.indexOf('/'))));
+          repos.push({ id: repo.url, label: repo.url.substring(repo.url.indexOf('/')) });
         }
       }
     }
   }
+  return repos;
 }
 
-async function populateFiles(sel: JQuery, category: string, prefix: string, foundFiles: {}) {
-  let keys = await store.keys();
-  if (!keys) keys = [];
+function populateRepos(sel: JQuery, repos, label: string) {
+  if (repos.length) {
+    let optgroup = $("<optgroup />").attr('label', label).appendTo(sel);
+    for (const repo of repos) {
+      optgroup.append($("<option />").val(repo.id).text(repo.label));
+    }
+  }
+}
+
+function populateFiles(sel: JQuery, keys: string[], category: string, prefix: string, foundFiles: {}) {
   let optgroup;
   for (var i = 0; i < keys.length; i++) {
     let key = keys[i];
@@ -932,19 +978,92 @@ function finishSelector(sel) {
   }
 }
 
+// Keep in step with the filter menu's hidden-md/hidden-sm/hidden-xs classes in
+// index.html: the menu is only there on very large screens.
+const PRESET_FILTER_MIN_WIDTH = 1200;
+
+function isPresetFilterAvailable(): boolean {
+  return typeof window === 'undefined' || !window.matchMedia
+    || window.matchMedia('(min-width:' + PRESET_FILTER_MIN_WIDTH + 'px)').matches;
+}
+
+function updatePresetFilterMenu(filters: PresetFilter[], selected: string) {
+  const menu = $("#preset_filter_menu");
+  const button = $("#presetFilterButton");
+  if (filters.length <= 1) {
+    menu.hide();
+    button.removeClass("filtering");
+    return;
+  }
+  menu.show();
+  const filtering = selected != PRESET_FILTER_ALL;
+  button.toggleClass("filtering", filtering)
+    .attr('title', filtering ? 'Filter Projects (Filtering by ' + getPresetFilterLabel(filters, selected) + ')' : 'Filter Projects');
+  const ul = $("#presetFilterList").empty();
+  for (const filter of filters) {
+    const link = $('<a class="dropdown-item" href="#">')
+      .text(filter.label)
+      .attr('data-preset-filter', filter.key)
+      .on('click', (e) => {
+        e.preventDefault();
+        selectPresetFilter(filter.key);
+      });
+    if (filter.key == selected) link.addClass("dropdown-item-checked");
+    ul.append($('<li>').append(link));
+  }
+}
+
+function selectPresetFilter(key: string) {
+  selectedPresetFilter = key;
+  userPrefs.setPresetFilter(key);
+  updateSelector();
+}
+
 async function updateSelector() {
   var sel = $("#preset_select").empty();
+  const PRESETS = platform.getPresets ? platform.getPresets() : [];
+  current_preset = PRESETS.find(preset => preset.id == current_project.mainPath);
   if (!repo_id) {
-    // normal: populate repos, examples, and local files
-    populateRepos(sel);
-    var foundFiles = populateExamples(sel);
-    await populateFiles(sel, "Local Files", "", foundFiles);
+    // normal: populate repos, examples, and local files, narrowed by the filter menu
+    const presetIds = new Set(PRESETS.map(preset => preset.id));
+    let keys = await store.keys();
+    if (!keys) keys = [];
+    const localFiles = keys.filter(key => !presetIds.has(key));
+    const repos = getPlatformRepos();
+    if (selectedPresetFilter == null) selectedPresetFilter = userPrefs.getPresetFilter();
+    let filter = PRESET_FILTER_ALL;
+    let filterLabel = "All";
+    if (isPresetFilterAvailable()) {
+      const filters = getPresetFilters(PRESETS, localFiles.length > 0, repos.length > 0);
+      selectedPresetFilter = resolvePresetFilter(filters, selectedPresetFilter);
+      updatePresetFilterMenu(filters, selectedPresetFilter);
+      filter = selectedPresetFilter;
+      filterLabel = getPresetFilterLabel(filters, filter);
+    } else {
+      // the filter menu is hidden here, so don't narrow the picker by an
+      // invisible filter
+      $("#preset_filter_menu").hide();
+    }
+    // when a filter is on, the picker's option list says so at the top
+    const groupLabel = filter == PRESET_FILTER_ALL ? null : 'Filtering by category "' + filterLabel + '"';
+    const all = filter == PRESET_FILTER_ALL;
+    if (all || filter == PRESET_FILTER_REPOSITORIES) {
+      populateRepos(sel, repos, groupLabel || 'Repositories');
+    }
+    let foundFiles = {};
+    if (all || PRESETS.some(preset => preset.category == filter)) {
+      foundFiles = populateExamples(sel, filter, groupLabel);
+    }
+    if (all || filter == PRESET_FILTER_LOCAL_FILES) {
+      populateFiles(sel, localFiles, groupLabel || "Local Files", "", foundFiles);
+    }
     finishSelector(sel);
   } else {
+    $("#preset_filter_menu").hide();
     sel.append($("<option />").val('/').text('Leave Repository'));
     $("#repo_name").text(getFilenameForPath(repo_id) + '/').show();
     // repo: populate all files
-    await populateFiles(sel, repo_id, "", {});
+    await populateFiles(sel, (await store.keys()) || [], repo_id, "", {});
     finishSelector(sel);
   }
   // set click handlers
@@ -973,7 +1092,10 @@ function getErrorElement(err: WorkerError) {
     span.append(link);
     span.append('&nbsp;');
   }
-  span.append($('<span/>').text(err.msg));
+  var msg = $('<span/>');
+  appendErrorText(msg[0], err.msg);
+  span.append(msg);
+  appendErrorHelp(span[0] as HTMLElement, err.help, err.topic);
   return span;
 }
 
@@ -1080,9 +1202,17 @@ async function loadBIOSFromProject() {
   if (platform.loadBIOS) {
     var biospath = platform_id + '.rom';
     var biosdata = await store.getItem(biospath);
-    if (biosdata instanceof Uint8Array) {
+    if (biosdata != null && biosdata instanceof Uint8Array) {
       console.log('loading BIOS', biospath, biosdata.length + " bytes")
-      platform.loadBIOS(biospath, biosdata);
+      try {
+        platform.loadBIOS(biospath, biosdata);
+      } catch (e) {
+        // A bad BIOS file must not lock us out of the IDE (and its file manager):
+        // the platform keeps running with its built-in BIOS, so we warn and go on.
+        console.log(e);
+        alertError(`Could not load BIOS file "${biospath}": ${e.message || e + ''}\n\n` +
+          'The emulator will use its built-in BIOS. Delete or rename the file to fix this.');
+      }
     } else {
       console.log('BIOS file must be binary')
     }
@@ -1104,7 +1234,8 @@ function showDebugInfo(state?) {
     debugCategory = allcats[0];
   var s = state && platform.getDebugInfo(debugCategory, state);
   if (typeof s === 'string') {
-    var hs = lastDebugInfo ? highlightDifferences(lastDebugInfo, s) : s;
+    // plain text: it can contain the program's own strings and symbol names
+    var hs = lastDebugInfo ? highlightDifferences(lastDebugInfo, s) : escapeHTML(s);
     meminfo.show();
     meminfomsg.html(hs);
     var catspan = $('<div class="mem_info_links">');
@@ -1175,7 +1306,7 @@ function promptGoToAddress(): boolean {
       if (!result) return; // canceled or empty
       var addr = parseGoToTarget(result);
       if (isNaN(addr) || addr < 0) {
-        alertError("Can't find address or symbol: " + DOMPurify.sanitize(result));
+        alertError("Can't find address or symbol: " + result);
         return;
       }
       wnd.goToAddress(addr);
@@ -1256,6 +1387,7 @@ function findListingLocation(pc: number): { wndid: string, line: number } | null
     filename2path: current_project.filename2path,
     isWindow: (id) => projectWindows.isWindow(id),
     findWindowWithFilePrefix: (fn) => projectWindows.findWindowWithFilePrefix(fn),
+    headerWindowFor: headerWindowForListing,
     symbolAddrs: platform.debugSymbols && platform.debugSymbols.symbolAddrs,
   }, PC_LINE_LOOKAHEAD);
 }
@@ -1431,17 +1563,7 @@ var sourcePcsCache: { listings: CodeListingMap, pcs: Set<number> } = null;
 function getSourceLineStartPCs(): Set<number> {
   var listings = current_project.getListings();
   if (!sourcePcsCache || sourcePcsCache.listings !== listings) {
-    var pcs = new Set<number>();
-    if (listings) {
-      for (var lstfn in listings) {
-        var sourcefile = listings[lstfn].sourcefile;
-        if (!sourcefile) continue;
-        for (var line of sourcefile.lines) {
-          if (line.offset >= 0) pcs.add(line.offset);
-        }
-      }
-    }
-    sourcePcsCache = { listings: listings, pcs: pcs };
+    sourcePcsCache = { listings: listings, pcs: sourceLineStartPCs(listings) };
   }
   return sourcePcsCache.pcs;
 }
@@ -1519,7 +1641,7 @@ export function armBreakpoints(): boolean {
 function syncEditorBreakpoints() {
   for (var id in projectWindows.id2window) {
     var wnd = projectWindows.id2window[id];
-    if (wnd instanceof SourceEditor) {
+    if (wnd instanceof SourceEditor || wnd instanceof HeaderView) {
       try { wnd.syncBreakpoints(); } catch (e) { }
     }
   }
@@ -1797,6 +1919,7 @@ function setupDebugControls() {
     if (!promptGoToAddress()) resume();
   });
   uitoolbar.add('mod+shift+g', 'Resume', 'glyphicon-play', resume).prop('id', 'dbg_go');
+  setupAudioMute();
   // F8: single-key pause/resume toggle; chip shown via getGlobalShortcuts()
   uitoolbar.add('F8', 'Pause/Resume', '', togglePauseResume);
   // F1: context-sensitive help for the active view (editor/tool/platform)
@@ -1915,6 +2038,13 @@ function showContextHelp() {
   } else {
     window.location.hash = hash;
   }
+}
+
+// Show the IDE's own version (from package.json) in the About menu.
+function showAppVersion() {
+  var label = getAppVersionLabel();
+  if (!label) return;
+  $("#item_app_version").text("8bitworkshop " + label).show();
 }
 
 function openToolVersions() {
@@ -2134,28 +2264,14 @@ async function showWelcomeMessage() {
       steps.unshift({
         element: "#dropdownMenuButton",
         placement: 'right',
-        title: "Cookie Consent",
-        content: 'Before we start, we should tell you that this website stores persistent data in your browser. Review our <a href="/privacy.html" target="_new">privacy policy</a>.'
+        title: "Privacy Notice",
+        content: 'Before we start: we store persistent data in your browser and send performance data to our server. Review our <a href="/privacy.html" target="_new">privacy policy</a>.'
       });
       steps.push({
         element: "#booksMenuButton",
         placement: 'left',
         title: "Books",
         content: "Get some books that explain how to program all of this stuff, and write some games!"
-      });
-    }
-    if (isElectron) {
-      steps.unshift({
-        element: "#dropdownMenuButton",
-        placement: 'right',
-        title: "Developer Analytics",
-        content: 'BTW, we send stack traces to 8bitworkshop.com when exceptions are thrown. Hope that\'s ok.'
-      });
-      steps.unshift({
-        element: "#dropdownMenuButton",
-        placement: 'right',
-        title: "Welcome to 8bitworkshop Desktop!",
-        content: 'The directory "~/8bitworkshop" contains all of your file edits and built ROM images. You can create new projects under the platform directories (e.g. "c64/myproject")'
       });
     }
     var tour = new Tour({
@@ -2301,6 +2417,18 @@ function addPageFocusHandlers() {
   $(window).on("orientationchange", () => {
     if (platform && platform.resize) setTimeout(platform.resize.bind(platform), 200);
   });
+  if (!isEmbed) {
+    // hide/show the filter with its breakpoint, and drop the narrowing while it
+    // is hidden so the picker never shows an invisible filter
+    var filterAvailable = isPresetFilterAvailable();
+    $(window).on("resize", () => {
+      var available = isPresetFilterAvailable();
+      if (available != filterAvailable) {
+        filterAvailable = available;
+        updateSelector();
+      }
+    });
+  }
 }
 
 // TODO: merge w/ player.html somehow?
@@ -2324,43 +2452,105 @@ function renderControls(div: JQuery) {
   return div.children().length > 0;
 }
 
+const AUDIO_MUTED_KEY = '8bitworkshop.muted';
+
+let audioMuteButton: JQuery = null;
+
+function loadAudioMutePref() {
+  if (hasLocalStorage && !isEmbed && localStorage.getItem(AUDIO_MUTED_KEY) === 'true') {
+    setAudioMuted(true);
+  }
+}
+
+function saveAudioMutePref() {
+  if (hasLocalStorage && !isEmbed) {
+    localStorage.setItem(AUDIO_MUTED_KEY, isAudioMuted() ? 'true' : 'false');
+  }
+}
+
+function updateAudioMuteButton() {
+  if (!audioMuteButton) return;
+  const muted = isAudioMuted();
+  audioMuteButton.attr('aria-pressed', muted ? 'true' : 'false')
+    .prop('title', muted ? 'Unmute' : 'Mute')
+    .toggleClass('active', muted)
+    .find('.glyphicon')
+    .toggleClass('glyphicon-volume-up', !muted)
+    .toggleClass('glyphicon-volume-off', muted);
+}
+
+function toggleAudioMute() {
+  const muted = !isAudioMuted();
+  setAudioMuted(muted);
+  saveAudioMutePref();
+  // hosts that own their audio (Javatari) need to hear about it too
+  if (platform.setMuted) platform.setMuted(muted);
+  // Unmuting is itself the user gesture browsers require. Only resume a
+  // running emulator: unmuting while paused should not start it.
+  if (!muted && platform && platform.isRunning()) platform.resume();
+}
+
+function setupAudioMute() {
+  // platforms either use the shared SampleAudio graph or implement setMuted
+  // for their own audio (Javatari); VCS/jt4 and MAME may have neither
+  const canMute = platform && ((platform as any).audio || platform.setMuted);
+  if (!canMute) return;
+  audioMuteButton = uitoolbar.add('', 'Mute', 'glyphicon-volume-up', toggleAudioMute);
+  onAudioMuteChange(updateAudioMuteButton);
+  if (platform.setMuted) platform.setMuted(isAudioMuted());
+  updateAudioMuteButton();
+}
+
 function showAudioHint() {
   const hint = $("#emuaudiohint");
   if (!hint.length) return;
   let wasBlocked = false;
+  let unsubscribeState = null;
+  let unsubscribeMute = null;
   const update = () => {
     if (isAudioBlocked()) {
       wasBlocked = true;
+      // an explicit mute is not the autoplay block, so don't promise to unmute
+      hint.text(isAudioMuted() ? 'Click screen to use controls' : 'Click screen to use controls and unmute audio');
       hint.show();
     } else {
       hint.hide();
-      if (wasBlocked) unsubscribe();
+      if (wasBlocked) {
+        unsubscribeState && unsubscribeState();
+        unsubscribeMute && unsubscribeMute();
+      }
     }
   };
   // AudioContext.resume() is async, so wait for the context to actually start
   // instead of hiding on the click that asked it to.
-  const unsubscribe = onAudioStateChange(update);
+  unsubscribeState = onAudioStateChange(update);
+  unsubscribeMute = onAudioMuteChange(update);
   update();
 }
 
 function showInstructions() {
   showAudioHint();
   var div = $("#emucontrols");
-  if (!renderControls(div)) return;
-  if (platform_id.endsWith(".mame")) div.show(); // TODO: MAME seems to eat the focus() event
+  var hasControls = renderControls(div);
+  if (hasControls && platform_id.endsWith(".mame")) div.show(); // TODO: MAME seems to eat the focus() event
   var vcanvas = $("#emulator").find("canvas");
   if (vcanvas) {
-    vcanvas.on('focus', () => {
+    const focusHandler = () => {
       if (platform.isRunning()) {
-        div.fadeIn(200);
-        // unlock audio for browser autoplay policy (resume() no-ops if already running;
-        // don't pair with pause() first -- suspend()/resume() are async and racing them
-        // here left the AudioContext stuck suspended)
+        if (hasControls) div.fadeIn(200);
+        // unlock audio for the browser's autoplay policy (resume() no-ops if
+        // already running; don't pair with pause() first -- suspend()/resume()
+        // are async and racing them here left the AudioContext stuck suspended).
+        // Do not change an explicit mute: only the mute button does that.
         platform.resume();
       }
-    });
+    };
+    vcanvas.on('focus', focusHandler);
+    // clicking an already-focused canvas doesn't fire focus, but it is still
+    // a user gesture that can unlock a suspended AudioContext
+    vcanvas.on('click', focusHandler);
     vcanvas.on('blur', () => {
-      div.fadeOut(200);
+      if (hasControls) div.fadeOut(200);
     });
   }
 }
@@ -2435,6 +2625,7 @@ async function startPlatform() {
 function hideControlsForEmbed() {
   $('#dropdownMenuButton').hide();
   $('#platformsMenuButton').hide();
+  $('#preset_filter_menu').hide();
   $('#booksMenuButton').hide();
 }
 
@@ -2555,16 +2746,32 @@ export function getPlatformAndRepo() {
   // add default platform
   if (!platform_id) {
     if (isEmbed) fatalError(`The 'platform' must be specified when embed=1`);
-    platform_id = qs.platform = "vcs";
+    // first launch: open a random demo from the books instead of Hello World
+    const demo = firstVisitDemo(qs, userPrefs.isFirstVisit());
+    if (demo) {
+      console.log(`first launch: opening book demo ${demo.platform}/${demo.file}`);
+      platform_id = qs.platform = demo.platform;
+      qs.file = demo.file;
+    } else {
+      platform_id = qs.platform = "vcs";
+    }
   }
 }
 
 // start
 export async function startUI() {
+  showAppVersion();
+  // earlier versions saved the GitHub token
+  if (hasLocalStorage) forgetStoredGithubToken();
   // import from github?
   if (qs.githubURL) {
-    importProjectFromGithub(qs.githubURL, true);
-    return;
+    if (confirmGithubImport(qs.githubURL)) {
+      importProjectFromGithub(qs.githubURL, true);
+      return;
+    }
+    // declined: start normally, without the link's file (it's in the repo)
+    delete qs.githubURL;
+    delete qs.file;
   }
   // repo= given, but not imported yet? offer to import it from github
   // (repo can be "user/repo" or "user/repo/tree/branch/...")
@@ -2576,6 +2783,7 @@ export async function startUI() {
     delete qs.repo; // continue without repo
   }
   getPlatformAndRepo();
+  loadAudioMutePref();
   setupSplits({
     getPlatformId: () => platform_id,
     isEmbed: isEmbed,
@@ -2650,11 +2858,19 @@ export function getSaveState() {
 export function emulationHalted(err: EmuHalt) {
   var msg = (err && err.message) || msg;
   showExceptionAsError(err, msg);
+  const state = platform.saveState ? platform.saveState() : null;
+  // A trap halts with the PC on the compiler's spin stub; the address that
+  // faulted is on the stack. Show the arrow there, and keep it there: the
+  // final debug tick refreshes the editor from lastDebugState after we return.
+  if (state && state.c && err && err.pc != null) {
+    lastDebugState = { ...state, c: { ...state.c, PC: err.pc } };
+  } else {
+    lastDebugState = state;
+  }
   // passive refresh: show the PC gutter arrow but don't move the cursor or
   // repaint the current line, since the user may be typing
   projectWindows.refresh(false);
-  if (platform.saveState) {
-    const state = platform.saveState();
+  if (state) {
     showDebugInfo(state);
     // don't do this because it'll mess with user selected window!
     //openRelevantListing(state);
@@ -2701,8 +2917,33 @@ function startUIWhenVisible() {
   observer.observe($("#emulator")[0]); //window.document.body);
 }
 
+/**
+ * Handlers for index.html's static elements. They're here because a Content
+ * Security Policy would block inline scripts and onclick attributes.
+ */
+function setupPageHandlers() {
+  // Menu links use href="#" (so they can have keyboard focus). Don't follow
+  // it, since the URL's hash selects a window. Listen in the capture phase, as
+  // the submenu handler below stops clicks from bubbling up to the document.
+  document.addEventListener('click', (e) => {
+    if (e.target instanceof Element && e.target.closest('a[href="#"]')) e.preventDefault();
+  }, true);
+  // submenus open on click + hover
+  $(".dropdown-submenu").click(function(event) {
+    if (!$(event.target).hasClass('dropdown-item')) {
+      event.stopPropagation();
+    }
+    $(this).parent().siblings().removeClass('open');
+    $(this).parent().toggleClass('open');
+  });
+  $("#site_logo").click(() => { window.open('https://8bitworkshop.com/', '_8bitws'); });
+  $("#mem_info_close").click(() => { $('.mem_info').hide(); });
+  $("#error_alert_close").click(() => { $('.alert').hide(); });
+}
+
 /// start UI if in browser (not node)
 if (typeof process === 'undefined') {
+  setupPageHandlers();
   // if embedded, do not start UI until we scroll past it
   if (isEmbed && typeof IntersectionObserver === 'function') {
     startUIWhenVisible();

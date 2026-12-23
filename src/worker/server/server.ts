@@ -15,13 +15,34 @@ xattr -dr com.apple.quarantine llvm-mos/bin/* # macOS only
 curl http://localhost:3009/test
 go to: http://localhost:8000/?platform=c64&file=hello.c&tool=llvm-mos
 ```
+
+It compiles whatever it is sent, and compilers can read local files (#include,
+#embed), so by default it only listens on this machine and only answers our own
+dev server. Environment variables:
+
+_8BITWS_SERVER_HOST      address to listen on (default 127.0.0.1)
+_8BITWS_ALLOWED_ORIGINS  comma-separated web origins that may use it
 */
 
 ////////////////////
 
 const app = express();
 
-app.use(cors());
+const ALLOWED_ORIGINS = (process.env['_8BITWS_ALLOWED_ORIGINS'] || 'http://localhost:8000,http://127.0.0.1:8000').split(',');
+
+// CORS headers only stop other sites from reading the response, so refuse their
+// requests too. This also stops DNS rebinding, since the Origin is still theirs.
+// Non-browser clients (curl) send no Origin.
+app.use((req: Request, res: Response, next) => {
+    const origin = req.headers.origin;
+    if (origin && !ALLOWED_ORIGINS.includes(origin)) {
+        res.status(403).send('Origin not allowed');
+        return;
+    }
+    next();
+});
+
+app.use(cors({ origin: ALLOWED_ORIGINS }));
 
 app.use(express.json({ limit: 1024*1024 })); // limit 1 MB
 
@@ -78,10 +99,7 @@ app.use((err: Error, req: Request, res: Response, next: Function) => {
 
 // Start the server
 const port = 3009;
-
-/*{
-    origin: [`http://localhost:${port}`, 'http://localhost:8000']
-}));*/
+const host = process.env['_8BITWS_SERVER_HOST'] || '127.0.0.1';
 
 const SERVER_ROOT = process.env['_8BITWS_SERVER_ROOT'] || path.resolve('./server-root');
 const SESSION_ROOT = path.join(SERVER_ROOT, 'sessions');
@@ -90,6 +108,6 @@ if (!fs.existsSync(SESSION_ROOT)) {
 }
 process.chdir(SESSION_ROOT);
 
-app.listen(port, () => {
-    console.log(`Server is listening on port ${port}`);
+app.listen(port, host, () => {
+    console.log(`Server is listening on ${host}:${port}`);
 });

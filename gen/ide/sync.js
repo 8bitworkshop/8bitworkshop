@@ -1,10 +1,8 @@
 "use strict";
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.getGithubService = getGithubService;
 exports.getBoundGithubURL = getBoundGithubURL;
+exports.confirmGithubImport = confirmGithubImport;
 exports.importProjectFromGithub = importProjectFromGithub;
 exports._loginToGithub = _loginToGithub;
 exports._logoutOfGithub = _logoutOfGithub;
@@ -13,38 +11,118 @@ exports._publishProjectToGithub = _publishProjectToGithub;
 exports._pushProjectToGithub = _pushProjectToGithub;
 exports._pullProjectFromGithub = _pullProjectFromGithub;
 exports._removeRepository = _removeRepository;
-const dompurify_1 = __importDefault(require("dompurify"));
 const util_1 = require("../common/util");
 const dialogs_1 = require("./dialogs");
 const project_1 = require("./project");
 const services_1 = require("./services");
 const ui_1 = require("./ui");
+// Firebase 8.8.1, unmodified copies of
+// https://www.gstatic.com/firebasejs/8.8.1/firebase-{app,auth}.js
+// Served by us so a CDN can't run other code in our page (which holds the
+// GitHub token), and a Content Security Policy needn't allow gstatic.com.
+const FIREBASE_SCRIPTS = ['lib/firebase-app.js', 'lib/firebase-auth.js'];
+// Firebase web config (public identifiers, not secrets). This used to be
+// loaded at runtime from https://8bitworkshop.com/config.js, which ran
+// unpinned remote code, and ran production's script even on dev builds.
+const FIREBASE_CONFIG = {
+    apiKey: "AIzaSyAGUDD7a67Q06lfl4R5n3va5TPwYM8kaS8",
+    authDomain: "bitworkshop-b7a2a.firebaseapp.com",
+    databaseURL: "https://bitworkshop-b7a2a.firebaseio.com",
+    projectId: "bitworkshop-b7a2a",
+    storageBucket: "bitworkshop-b7a2a.appspot.com",
+    messagingSenderId: "867564614307"
+};
 var githubService;
-async function getGithubService() {
+async function loadGithubService() {
+    // load github API client
+    await (0, util_1.loadScript)('lib/octokat.js');
+    for (var url of FIREBASE_SCRIPTS) {
+        await (0, util_1.loadScript)(url);
+    }
+    if (!firebase.apps.length)
+        firebase.initializeApp(FIREBASE_CONFIG);
+    // no token yet: the user signs in when an operation needs it
+    var gh = new services_1.GithubService(Octokat, null, null, (0, ui_1.getPlatformStore)(), (0, ui_1.getCurrentProject)());
+    gh.onPopupBlocked = () => promptSignIn("Your browser blocked the GitHub sign-in window.");
+    console.log("loaded github service");
+    return gh;
+}
+function getGithubService() {
     if (!githubService) {
-        // load github API client
-        await (0, util_1.loadScript)('lib/octokat.js');
-        // load firebase
-        await (0, util_1.loadScript)('https://www.gstatic.com/firebasejs/8.8.1/firebase-app.js');
-        await (0, util_1.loadScript)('https://www.gstatic.com/firebasejs/8.8.1/firebase-auth.js');
-        await (0, util_1.loadScript)('https://8bitworkshop.com/config.js');
-        // get github API key from cookie
-        // TODO: move to service?
-        var ghkey = (0, util_1.getCookie)('__github_key');
-        githubService = new services_1.GithubService(Octokat, ghkey, (0, ui_1.getPlatformStore)(), (0, ui_1.getCurrentProject)());
-        console.log("loaded github service");
+        // share the promise, so a call while it's loading doesn't load twice
+        githubService = loadGithubService();
+        githubService.catch(() => { githubService = null; }); // let the next call retry
     }
     return githubService;
 }
+/**
+ * Start loading the GitHub service when a dialog that may need it opens.
+ * Browsers block a popup that opens too long after a click, so the scripts
+ * should be ready before the user clicks the dialog's button.
+ */
+function preloadGithubService() {
+    getGithubService().catch((e) => console.log("could not preload github service", e));
+}
+/** Show `message` with a "Sign in" button; resolves true if clicked. The click also lets us open a popup. */
+function promptSignIn(message) {
+    return new Promise((resolve) => {
+        (0, dialogs_1.setWaitDialog)(false);
+        bootbox.confirm({
+            message: (0, util_1.escapeHTML)(message),
+            buttons: { confirm: { label: "Sign in to GitHub" }, cancel: { label: "Cancel" } },
+            callback: (ok) => {
+                if (ok)
+                    (0, dialogs_1.setWaitDialog)(true, "Signing in to GitHub...");
+                resolve(!!ok);
+            }
+        });
+    });
+}
+/** Sign in to GitHub if we don't already have a token for `scope`. */
+async function signIn(gh, scope) {
+    if (gh.hasScope(scope))
+        return;
+    (0, dialogs_1.setWaitDialog)(true, (0, services_1.hasSignedInBefore)() ? "Reconnecting to GitHub..." : "Signing in to GitHub...");
+    await gh.login(scope);
+    (0, dialogs_1.setWaitDialog)(true);
+}
+/** Is this an imported repository that we know is private? */
+function isPrivateRepo(ghurl) {
+    var urlparse = (0, services_1.parseGithubURL)(ghurl);
+    var saved = urlparse && (0, services_1.getRepos)()[urlparse.repopath];
+    return !!(saved && saved.private);
+}
 function getBoundGithubURL() {
     var toks = (ui_1.repo_id || '').split('/');
-    if (toks.length != 2) {
+    // repo_id comes from the query string, so validate it like any GitHub URL
+    var ghurl = 'https://github.com/' + toks[0] + '/' + toks[1];
+    if (toks.length != 2 || !(0, services_1.parseGithubURL)(ghurl)) {
         (0, dialogs_1.alertError)("You are not in a GitHub repository. Choose one from the pulldown, or Import or Publish one.");
         return null;
     }
-    return 'https://github.com/' + toks[0] + '/' + toks[1];
+    return ghurl;
+}
+/** Ask before a ?githubURL= link imports a repository; true to go ahead. */
+function confirmGithubImport(githuburl) {
+    if (!(0, services_1.githubImportNeedsConfirm)(githuburl, (0, services_1.getRepos)()))
+        return true;
+    var repopath = (0, services_1.parseGithubURL)(githuburl).repopath;
+    // native confirm() shows plain text, so the URL can't inject HTML
+    return confirm(`Import the GitHub repository '${repopath}'? Its files will be saved in your browser, and its code will be built and run in the IDE. Only import repositories you trust.`);
 }
 // GITHUB stuff (TODO: move)
+/**
+ * Run a GitHub operation on a repository, offering to sign in if that might
+ * fix an error (see GithubService.withRepoAccess).
+ */
+async function withRepoAccess(gh, ghurl, op) {
+    // signed out, a private repo would just 404, so sign in first
+    if (isPrivateRepo(ghurl))
+        await signIn(gh, 'repo');
+    return gh.withRepoAccess(op, (scope) => promptSignIn(scope == 'repo'
+        ? "The repository was not found. If it is private, sign in to GitHub and allow access to private repositories."
+        : "GitHub's limit for signed-out users has been reached. Sign in to continue."));
+}
 async function importProjectFromGithub(githuburl, replaceURL) {
     var sess;
     var urlparse = (0, services_1.parseGithubURL)(githuburl);
@@ -63,10 +141,10 @@ async function importProjectFromGithub(githuburl, replaceURL) {
     // import into new store
     (0, dialogs_1.setWaitProgress)(0.25);
     var gh = await getGithubService();
-    return gh.import(githuburl).then((sess1) => {
+    return withRepoAccess(gh, githuburl, () => gh.import(githuburl)).then((sess1) => {
         sess = sess1;
         (0, dialogs_1.setWaitProgress)(0.75);
-        return gh.pull(githuburl, newstore);
+        return withRepoAccess(gh, githuburl, () => gh.pull(githuburl, newstore));
     }).then((sess2) => {
         // TODO: only first session has mainPath?
         // reload repo
@@ -80,10 +158,10 @@ async function importProjectFromGithub(githuburl, replaceURL) {
 }
 async function _loginToGithub(e) {
     var gh = await getGithubService();
-    gh.login().then(() => {
+    signIn(gh, 'public_repo').then(() => {
         (0, dialogs_1.alertInfo)("You are signed in to GitHub.");
     }).catch((e) => {
-        (0, dialogs_1.alertError)("Could not sign in." + e);
+        (0, dialogs_1.alertError)("Could not sign in. " + e);
     });
 }
 async function _logoutOfGithub(e) {
@@ -95,6 +173,7 @@ async function _logoutOfGithub(e) {
 function _importProjectFromGithub(e) {
     var modal = $("#importGithubModal");
     var btn = $("#importGithubButton");
+    preloadGithubService();
     modal.modal('show');
     modal.off('shown.bs.modal').on('shown.bs.modal', () => $("#importGithubURL").trigger('focus'));
     $("#importGithubURL").off('keydown').on('keydown', (e) => {
@@ -116,6 +195,7 @@ function _publishProjectToGithub(e) {
     }
     var modal = $("#publishGithubModal");
     var btn = $("#publishGithubButton");
+    preloadGithubService();
     $("#githubRepoName").val((0, util_1.getFilenamePrefix)((0, util_1.getFilenameForPath)((0, ui_1.getCurrentProject)().mainPath)));
     modal.modal('show');
     btn.off('click').on('click', async () => {
@@ -131,7 +211,8 @@ function _publishProjectToGithub(e) {
         modal.modal('hide');
         (0, dialogs_1.setWaitDialog)(true);
         var gh = await getGithubService();
-        gh.login().then(() => {
+        // private repos need 'repo' scope; public ones only 'public_repo'
+        signIn(gh, priv ? 'repo' : 'public_repo').then(() => {
             (0, dialogs_1.setWaitProgress)(0.25);
             return gh.publish(name, desc, license, priv);
         }).then((_sess) => {
@@ -158,6 +239,7 @@ function _pushProjectToGithub(e) {
         return;
     var modal = $("#pushGithubModal");
     var btn = $("#pushGithubButton");
+    preloadGithubService();
     modal.modal('show');
     btn.off('click').on('click', () => {
         var commitMsg = $("#githubCommitMsg").val() + "";
@@ -169,52 +251,44 @@ function _pullProjectFromGithub(e) {
     var ghurl = getBoundGithubURL();
     if (!ghurl)
         return;
+    preloadGithubService();
     bootbox.confirm("Pull from repository and replace all local files? Any changes you've made will be overwritten.", async (ok) => {
         if (ok) {
             (0, dialogs_1.setWaitDialog)(true);
             var gh = await getGithubService();
-            gh.pull(ghurl).then((sess) => {
+            withRepoAccess(gh, ghurl, () => gh.pull(ghurl)).then((sess) => {
                 (0, dialogs_1.setWaitDialog)(false);
                 ui_1.projectWindows.updateAllOpenWindows((0, ui_1.getPlatformStore)());
+            }).catch((e) => {
+                console.log(e);
+                (0, dialogs_1.alertError)("Could not pull from " + ghurl + ". " + e);
             });
         }
     });
 }
-function confirmCommit(sess) {
-    return new Promise((resolve, reject) => {
-        var files = sess.commit.files;
-        console.log(files);
+/** Ask the user to confirm the files about to be pushed; resolves true to go ahead. */
+function confirmCommit(changes) {
+    return new Promise((resolve) => {
+        (0, dialogs_1.setWaitDialog)(false);
         // anything changed?
-        if (files.length == 0) {
-            (0, dialogs_1.setWaitDialog)(false);
+        if (changes.length == 0) {
             (0, dialogs_1.alertInfo)("No files changed.");
+            resolve(false);
             return;
         }
         // build commit confirm message
-        var msg = "";
-        for (var f of files) {
-            msg += dompurify_1.default.sanitize(f.filename) + ": " + f.status;
-            if (f.additions || f.deletions || f.changes) {
-                msg += " (" + f.additions + " additions, " + f.deletions + " deletions, " + f.changes + " changes)";
-            }
-            ;
-            msg += "<br/>";
+        var msg = "Push these files to GitHub?<br/><br/>";
+        for (var c of changes) {
+            msg += (0, util_1.escapeHTML)(c.file.path) + ": " + c.status + "<br/>";
         }
-        // show dialog, continue when yes
-        bootbox.confirm(msg, (ok) => {
-            if (ok) {
-                resolve(sess);
-            }
-            else {
-                (0, dialogs_1.setWaitDialog)(false);
-            }
-        });
+        bootbox.confirm(msg, (ok) => resolve(!!ok));
     });
 }
+/** Commit and push the project's files; returns the session, or null if failed or cancelled. */
 async function pushChangesToGithub(message, ghurl) {
     ghurl = ghurl || getBoundGithubURL();
     if (!ghurl)
-        return;
+        return null;
     // build file list for push
     var files = [];
     for (var path in (0, ui_1.getCurrentProject)().filedata) {
@@ -232,28 +306,35 @@ async function pushChangesToGithub(message, ghurl) {
     // push files
     (0, dialogs_1.setWaitDialog)(true);
     var gh = await getGithubService();
-    return gh.login().then(() => {
+    try {
+        // ask for the right scope at once, so there's only one popup
+        await signIn(gh, isPrivateRepo(ghurl) ? 'repo' : 'public_repo');
+        (0, dialogs_1.setWaitProgress)(0.25);
+        // see what changed and confirm before uploading anything
+        var { sess, changes } = await withRepoAccess(gh, ghurl, () => gh.previewCommit(ghurl, files));
+        if (!await confirmCommit(changes))
+            return null;
+        (0, dialogs_1.setWaitDialog)(true);
         (0, dialogs_1.setWaitProgress)(0.5);
-        return gh.commit(ghurl, message, files);
-    }).then((sess) => {
-        return confirmCommit(sess);
-    }).then((sess) => {
-        return gh.push(sess);
-    }).then((sess) => {
+        // upload only the changed files
+        sess = await gh.commit(sess, message, changes.map((c) => c.file));
+        await gh.push(sess);
         (0, dialogs_1.setWaitDialog)(false);
         (0, dialogs_1.alertInfo)("Pushed files to " + ghurl);
         return sess;
-    }).catch((e) => {
+    }
+    catch (e) {
         (0, dialogs_1.setWaitDialog)(false);
         console.log(e);
         (0, dialogs_1.alertError)("Could not push GitHub repository: " + e);
-    });
+        return null;
+    }
 }
 function _removeRepository() {
     var ghurl = getBoundGithubURL();
     if (!ghurl)
         return;
-    bootbox.prompt("<p>Are you sure you want to delete this repository (" + dompurify_1.default.sanitize(ghurl) + ") from browser storage?</p><p>All changes since last commit will be lost.</p><p>Type DELETE to proceed.<p>", (yes) => {
+    bootbox.prompt("<p>Are you sure you want to delete this repository (" + (0, util_1.escapeHTML)(ghurl) + ") from browser storage?</p><p>All changes since last commit will be lost.</p><p>Type DELETE to proceed.<p>", (yes) => {
         if (yes.trim().toUpperCase() == "DELETE") {
             removeRepository();
         }

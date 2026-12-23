@@ -25,6 +25,7 @@ which depends on the language:
 | C / C++ | `/*{w:8,h:8}*/` | `;` |
 | Assembly | `;;{w:8,h:8};;` | `;;` |
 | Verilog | `/*{w:8,h:8}*/` | `end` |
+| Rust (`.rs`) | `/*{w:8,h:8}*/` or `//{w:8,h:8}` | the array's closing `]` |
 
 **Each number needs a radix prefix.**
 It recognizes `0xNN`, `$NN`, `#$NN`, `%0101`, `0b0101`, `8'hNN`, `8'b0101`,
@@ -48,6 +49,18 @@ PlayerGfx:
        hex ff7e3c18
 ;;
 ```
+
+```rust
+// {w:8,h:8,bpp:1,count:2,brev:1}
+static TILES: [u8; 16] = [
+  0xff,0x81,0x81,0x81,0x81,0x81,0x81,0xff,
+  0x18,0x3c,0x7e,0xff,0xff,0x7e,0x3c,0x18,
+];
+```
+
+In a `.rs` file the header may be a `/*…*/` comment or a `//…` line
+comment. The data block is the array literal after the `=`; its closing
+`]` ends the block, so the `;` inside a type like `[u8; 16]` is harmless.
 
 The JSON parser isn't strict, so you don't have to "quote" keys --
 `w:8` and `"w":8` mean the same thing.
@@ -77,8 +90,9 @@ const char sprite[] = {
 ### Overlapping arrays
 
 The scanner decides where a data block ends from how the header starts,
-not from the language of the file. A `/*{…}*/` header always ends at the
-next `;`. A `;;{…};;` header always ends at the next `;;`.
+not from the language of the file. In C, a `/*{…}*/` header always ends at
+the next `;`; in assembly a `;;{…};;` header always ends at the next `;;`;
+in Rust it ends at the array literal's closing `]`.
 
 So in an assembly file you can't stack two `;;` headers — the second one
 looks like the end of the first. But you *can* drop a `/*{…}*/` header in
@@ -115,7 +129,7 @@ everything else falls back to a sensible default.
 | `remap` | — | Bit permutation applied to the word offset |
 | `reindex` | — | Per-column word/bit table |
 | `aspect` | `1` | Pixel aspect ratio for display only |
-| `art` | `false` | Apple II HGR artifact-color mode |
+| `art` | `false` | Apple II HGR artifact color; bit 7 is drawn as an extra column per word |
 | `palname` | — | Preferred palette name for preview |
 | `comp` | — | `"rletag"` = RLE-compressed block |
 | `map` | — | `"nesnt"` = NES nametable, `"charpad"` = C64 CharPad map, `"tilemap"` = generic tile map; not a bitmap |
@@ -168,8 +182,10 @@ const unsigned char PALETTE[32] = { ... };
 `bpw` applies to palette blocks too — PC Engine palettes are 16-bit
 words, so their blocks carry `bpw:16` for correct parsing and write-back.
 
-In Apple II artifact-color mode (`art:1`), the artifact column (high bit) is edited
-separately and is left alone by the transforms.
+In Apple II artifact-color mode (`art:1`), the artifact column (high bit) is
+shown as a half-transparent 2-color column at the end of each word's pixels,
+and is left alone by the transforms. `w` must include that column (e.g. `w:8` for one byte per
+row, of which seven pixels are visible and the eighth is the artifact bit).
 
 ### Palette names
 
@@ -420,9 +436,18 @@ order. The mode implies 4 colors regardless of `bpp`.
 
 ### `art:1`
 
-Apple II HGR artifact color: bit 7 of each byte selects the color set, and
-the editor shows a per-group palette toggle. The artifact bit is bit 0
-when `brev` is set, bit 7 otherwise.
+Apple II HGR artifact color: bit 7 of each byte selects the color set. Each
+group of eight columns is drawn as its seven pixels, then the artifact bit
+itself as a half-transparent two-color pixel (palette entry 0 or 1), so its
+state is visible. Click or drag that column to toggle it.
+
+Because the artifact bit is part of the image data, `w` must include it:
+`w:8` for a byte-per-row image, `w:16` for two bytes per row (each gets its
+own artifact column). `w:7,art:1` has no room for bit 7 and is
+rejected by the Asset Editor.
+
+With `brev` (MSB first) the artifact bit is the first column of each group
+instead of the last. Flips, rotations and pastes skip the artifact columns.
 
 ## Validation
 

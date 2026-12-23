@@ -9,6 +9,8 @@ exports.moduleInstFn = moduleInstFn;
 exports.execMain = execMain;
 exports.execToFile = execToFile;
 exports.readBinaryOutput = readBinaryOutput;
+exports.makeBlob = makeBlob;
+exports.getFilesystemSize = getFilesystemSize;
 exports.loadFilesystem = loadFilesystem;
 exports.load = load;
 exports.loadWASMBinary = loadWASMBinary;
@@ -35,6 +37,12 @@ const ENVIRONMENT_IS_WEB = typeof window === 'object';
 exports.emglobal = ENVIRONMENT_IS_NODE ? global : ENVIRONMENT_IS_WORKER ? self : ENVIRONMENT_IS_WEB ? window : global;
 // simple CommonJS module loader
 // TODO: relative paths for dependencies
+//
+// Use emglobal.exports rather than the module's own `exports` binding: Emscripten
+// glue loaded by importScripts writes to the global `exports`, and tsc compiles
+// this file as a CommonJS module, whose `exports` is a different object. (In a
+// test worker that loaded the unbundled modules first, the old code reassigned
+// that binding here and later require('path') calls failed.)
 if (!exports.emglobal['require']) {
     exports.emglobal['require'] = (modpath) => {
         if (modpath.endsWith('.js'))
@@ -43,11 +51,11 @@ if (!exports.emglobal['require']) {
         var hasNamespace = exports.emglobal[modname] != null;
         console.log('@@@ require', modname, modpath, hasNamespace);
         if (!hasNamespace) {
-            exports = {};
+            exports.emglobal.exports = {};
             importScripts(`${modpath}.js`);
         }
         if (exports.emglobal[modname] == null) {
-            exports.emglobal[modname] = exports; // TODO: always put in global scope?
+            exports.emglobal[modname] = exports.emglobal.exports; // TODO: always put in global scope?
         }
         return exports.emglobal[modname]; // TODO
     };
@@ -124,16 +132,45 @@ function readBinaryOutput(step, FS, objpath) {
 exports.fsMeta = {};
 var fsBlob = {};
 var wasmBlob = {};
+/**
+ * Wrap binary data in a Blob.
+ *
+ * We fetch filesystem packages as ArrayBuffers instead of Blobs: Firefox
+ * hangs on a synchronous XHR with responseType='blob' when the response is
+ * 1MB or more, and every toolchain package we ship is that big. Chrome is
+ * happy either way, so this keeps both browsers working.
+ *
+ * The Node test environment (workerlib.ts) has its own Blob shim, and
+ * installs a factory for it in emglobal.
+ */
+function makeBlob(data) {
+    var bytes;
+    if (data instanceof Uint8Array) {
+        bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    }
+    else {
+        bytes = new Uint8Array(data);
+    }
+    var factory = exports.emglobal.makeBlob;
+    if (typeof factory == 'function')
+        return factory(bytes);
+    return new Blob([bytes]);
+}
+/** Size in bytes of a loaded filesystem package's data (0 if not loaded). */
+function getFilesystemSize(name) {
+    var blob = fsBlob[name];
+    return blob ? blob.size : 0;
+}
 // load filesystems for CC65 and others asynchronously
 function loadFilesystem(name) {
     var xhr = new XMLHttpRequest();
-    xhr.responseType = 'blob';
-    xhr.open("GET", builder_1.PWORKER + "fs/fs" + name + ".data", false); // synchronous request
+    xhr.responseType = 'arraybuffer';
+    xhr.open("GET", (0, builder_1.cacheBust)(builder_1.PWORKER + "fs/fs" + name + ".data"), false); // synchronous request
     xhr.send(null);
-    fsBlob[name] = xhr.response;
+    fsBlob[name] = makeBlob(xhr.response);
     xhr = new XMLHttpRequest();
     xhr.responseType = 'json';
-    xhr.open("GET", builder_1.PWORKER + "fs/fs" + name + ".js.metadata", false); // synchronous request
+    xhr.open("GET", (0, builder_1.cacheBust)(builder_1.PWORKER + "fs/fs" + name + ".js.metadata"), false); // synchronous request
     xhr.send(null);
     exports.fsMeta[name] = xhr.response;
     console.log("Loaded " + name + " filesystem", exports.fsMeta[name].files.length, 'files', fsBlob[name].size, 'bytes');
@@ -141,7 +178,7 @@ function loadFilesystem(name) {
 var loaded = {};
 function load(modulename, debug) {
     if (!loaded[modulename]) {
-        importScripts(builder_1.PWORKER + 'asmjs/' + modulename + (debug ? "." + debug + ".js" : ".js"));
+        importScripts((0, builder_1.cacheBust)(builder_1.PWORKER + 'asmjs/' + modulename + (debug ? "." + debug + ".js" : ".js")));
         loaded[modulename] = 1;
     }
 }
@@ -149,7 +186,7 @@ function loadWASMBinary(modulename) {
     if (!loaded[modulename]) {
         var xhr = new XMLHttpRequest();
         xhr.responseType = 'arraybuffer';
-        xhr.open("GET", builder_1.PWORKER + "wasm/" + modulename + ".wasm", false); // synchronous request
+        xhr.open("GET", (0, builder_1.cacheBust)(builder_1.PWORKER + "wasm/" + modulename + ".wasm"), false); // synchronous request
         xhr.send(null);
         if (xhr.response) {
             wasmBlob[modulename] = new Uint8Array(xhr.response);
@@ -164,7 +201,7 @@ function loadWASMBinary(modulename) {
 }
 function loadWASM(modulename, debug) {
     if (!loaded[modulename]) {
-        importScripts(builder_1.PWORKER + "wasm/" + modulename + (debug ? "." + debug + ".js" : ".js"));
+        importScripts((0, builder_1.cacheBust)(builder_1.PWORKER + "wasm/" + modulename + (debug ? "." + debug + ".js" : ".js")));
         loadWASMBinary(modulename);
     }
 }

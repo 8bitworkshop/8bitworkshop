@@ -6,6 +6,9 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const assert_1 = __importDefault(require("assert"));
 const mocha_1 = require("mocha");
 const audio_1 = require("../../src/common/audio");
+(0, mocha_1.afterEach)(function () {
+    (0, audio_1.setAudioMuted)(false);
+});
 // A stand-in for the extension's worker-side stream (see extension/emuworker.ts).
 class TestStream {
     constructor(sampleRate) {
@@ -21,6 +24,7 @@ class TestStream {
 (0, mocha_1.describe)('SampleAudio streaming', function () {
     (0, mocha_1.afterEach)(function () {
         (0, audio_1.setAudioStreamFactory)(null);
+        (0, audio_1.setAudioMuted)(false);
     });
     (0, mocha_1.it)('hands full buffer chunks to the stream at the source rate', function () {
         var stream;
@@ -88,6 +92,7 @@ class FakeAudioContext {
     }
     createBiquadFilter() { return new FakeNode(); }
     createDynamicsCompressor() { return new FakeNode(); }
+    createGain() { return new FakeNode(); }
     createScriptProcessor(_len, _in, _out) { return this.scriptProcessor; }
     resume() { return Promise.resolve(); }
     suspend() { return Promise.resolve(); }
@@ -194,6 +199,76 @@ function pullBlock(length = RING_BUFFER_SAMPLES) {
         assert_1.default.equal((0, audio_1.isAudioBlocked)(), false);
         await ctx.suspend();
         assert_1.default.equal((0, audio_1.isAudioBlocked)(), false);
+    });
+});
+(0, mocha_1.describe)('audio mute', function () {
+    (0, mocha_1.it)('mutes every graph, including ones created after muting', function () {
+        withFakeAudio(() => {
+            const first = new audio_1.SampledAudio(44100);
+            first.start();
+            const second = new audio_1.SampledAudio(44100);
+            second.start();
+            const firstGain = first.sa.gainNode;
+            const secondGain = second.sa.gainNode;
+            assert_1.default.equal(firstGain.gain.value, 1);
+            assert_1.default.equal(secondGain.gain.value, 1);
+            let changes = 0;
+            const unsubscribe = (0, audio_1.onAudioMuteChange)(() => changes++);
+            (0, audio_1.setAudioMuted)(true);
+            assert_1.default.equal((0, audio_1.isAudioMuted)(), true);
+            assert_1.default.equal(firstGain.gain.value, 0);
+            assert_1.default.equal(secondGain.gain.value, 0);
+            assert_1.default.equal(changes, 1);
+            const later = new audio_1.SampledAudio(44100);
+            later.start();
+            assert_1.default.equal(later.sa.gainNode.gain.value, 0);
+            (0, audio_1.setAudioMuted)(false);
+            assert_1.default.equal(firstGain.gain.value, 1);
+            assert_1.default.equal(secondGain.gain.value, 1);
+            assert_1.default.equal(later.sa.gainNode.gain.value, 1);
+            unsubscribe();
+        });
+    });
+});
+// MasterAudio used to let TSS's AudioLooper own a second AudioContext. It now
+// pulls its MasterChannel through the same SampleAudio graph, so this checks
+// the pull path, the shared more-than-one-output mute and the rate handshake.
+class FakeMasterChannel {
+    constructor() {
+        this.sampleRate = 44100;
+        this.bufferLength = 0;
+    }
+    setSampleRate(rate) { this.sampleRate = rate; }
+    setBufferLength(length) { this.bufferLength = length; this.buffer = new Int32Array(length); }
+    generate(length) { this.buffer.fill(8192); }
+    getBuffer() { return this.buffer; }
+}
+function withFakeTss(fn) {
+    const prev = global.MasterChannel;
+    global.MasterChannel = FakeMasterChannel;
+    try {
+        return fn();
+    }
+    finally {
+        global.MasterChannel = prev;
+    }
+}
+(0, mocha_1.describe)('MasterAudio', function () {
+    (0, mocha_1.it)('pulls TSS samples through SampleAudio and keeps one graph across resumes', function () {
+        withFakeAudio(() => withFakeTss(() => {
+            const audio = new audio_1.MasterAudio();
+            audio.start();
+            const ctx = FakeAudioContext.last;
+            const master = audio.master;
+            assert_1.default.equal(master.sampleRate, ctx.sampleRate);
+            const out = pullBlock(1024);
+            assert_1.default.equal(master.bufferLength, 2048);
+            assert_1.default.equal(out[0], 0.25); // 8192 / 32768, as AudioLooper did
+            assert_1.default.equal(out[1023], 0.25);
+            audio.stop();
+            audio.start();
+            assert_1.default.equal(FakeAudioContext.last, ctx, 'resume must not create a second AudioContext');
+        }));
     });
 });
 (0, mocha_1.describe)('SampleAudio ring depth', function () {

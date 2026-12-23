@@ -61,7 +61,7 @@ export type PixelEditorImageFormat = {
   il?: boolean	// interleave images row by row
   aspect?: number	// aspect ratio
   xform?: string		// CSS transform
-  art?: number		// artifact color, Apple II
+  art?: number | boolean	// artifact color, Apple II
   palname?: string	// preferred palette name (matches a palette header's `name`)
   defpal?: string		// predefined palette to use when the project has none
   destfmt?: PixelEditorImageFormat
@@ -71,8 +71,27 @@ export type PixelEditorImageFormat = {
   pacstrip?:boolean|number
 };
 
-function getArtBit(fmt: PixelEditorImageFormat): number | null {
-  return fmt.art ? (fmt.brev ? 0 : 7) : null;
+// Logical (left-to-right) column of the artifact bit within each word.
+// The artifact bit is bit 7 of the word; with `brev` (MSB leftmost) it is the
+// first column of each group, with LSB-first data (Apple II HGR) the last.
+export function getArtBit(fmt: PixelEditorImageFormat): number | null {
+  if (!fmt.art) return null;
+  var bitsperword = fmt.bpw || 8;
+  return fmt.brev ? Math.max(0, bitsperword - 8) : Math.min(7, bitsperword - 1);
+}
+
+// Artifact columns are at `gapX`, `gapX + gapBits`, ... and only while they fit
+// inside the image (w:7,art:1 has no room for bit 7 in a byte-per-row image).
+export function countArtColumns(width: number, gapX: number | null, gapBits: number): number {
+  if (gapX == null || gapX < 0 || gapX >= width) return 0;
+  gapBits = gapBits || 8;
+  return Math.floor((width - gapX - 1) / gapBits) + 1;
+}
+
+export function isArtColumn(x: number, width: number, gapX: number | null, gapBits: number): boolean {
+  if (gapX == null || gapX < 0 || gapX >= width) return false;
+  gapBits = gapBits || 8;
+  return x >= gapX && ((x - gapX) % gapBits) == 0;
 }
 
 export type PixelEditorPaletteFormat = {
@@ -349,7 +368,16 @@ function isTileGridMap(fmt): boolean {
   return fmt.map == 'charpad' || fmt.map == 'tilemap';
 }
 
+function validateArtFormat(fmt): string | null {
+  var artBit = getArtBit(fmt);
+  if (artBit != null && fmt.w > 0 && artBit >= fmt.w)
+    return `art:1 requires w to include the artifact column (w:${artBit + 1} for this format)`;
+  return null;
+}
+
 export function validateAssetData(datastr: string, fmt): string | null {
+  var err = validateArtFormat(fmt);
+  if (err) return err;
   var words = parseHexWords(convertToHexStatements(datastr));
   if (fmt.comp == 'rletag') {
     words = Array.from(rle_unpack(new Uint8Array(words)));
@@ -374,6 +402,8 @@ export function validateAssetData(datastr: string, fmt): string | null {
 // same as validateAssetData, but for a raw binary file (e.g. referenced via #embed)
 // where the byte count is already known and there's no source text to parse
 export function validateAssetByteLength(bytelen: number, fmt): string | null {
+  var err = validateArtFormat(fmt);
+  if (err) return err;
   if (fmt.comp == 'rletag') {
     return null; // can't statically determine compressed length
   }
@@ -412,18 +442,66 @@ function getLineNumber(data: string, offset: number): number {
   return line;
 }
 
+// Returns the index of the ']' matching the '[' at `open`, skipping over line/block
+// comments and string literals. Returns -1 if unmatched.
+export function findMatchingBracket(text: string, open: number): number {
+  if (open < 0 || text[open] !== '[') return -1;
+  var depth = 0;
+  for (var i = open; i < text.length; i++) {
+    var c = text[i];
+    if (c === '/' && text[i + 1] === '/') {
+      var nl = text.indexOf('\n', i);
+      if (nl < 0) return -1;
+      i = nl;
+    } else if (c === '/' && text[i + 1] === '*') {
+      var bc = text.indexOf('*/', i + 2);
+      if (bc < 0) return -1;
+      i = bc + 1;
+    } else if (c === '"') {
+      for (i++; i < text.length && text[i] !== '"'; i++) {
+        if (text[i] === '\\') i++;
+      }
+    } else if (c === '[') {
+      depth++;
+    } else if (c === ']') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+// Finds the end of a Rust array literal (the matching ']') that follows the
+// assignment '=' after `start`. Anchoring on '=' skips the type annotation
+// `[u8; N]`, whose ';' would otherwise fool the C-style "close at next ;" rule.
+function findRustDataEnd(data: string, start: number): number {
+  var eq = data.indexOf('=', start);
+  if (eq < 0) return -1;
+  var open = data.indexOf('[', eq);
+  if (open < 0) return -1;
+  return findMatchingBracket(data, open);
+}
+
 // Scans source text for "/*{json}*/" or ";;{json};;" asset headers followed by a data
-// block closed by the next ';' (C), ';;' (asm), or "end" (verilog). Pure/testable: no
-// DOM or project dependencies -- platform-specific closing delimiter is supplied by caller.
-export function scanTextForAssetFragments(data: string, isVerilog: boolean): AssetFragment[] {
-  var re1 = /[/;][*;]([{].+[}])[*;][/;]/g;
+// block closed by the next ';' (C), ';;' (asm), "end" (verilog), or the matching ']'
+// of the array literal (Rust). Pure/testable: no DOM or project dependencies -- the
+// language-specific closing delimiter is supplied by the caller.
+export function scanTextForAssetFragments(data: string, isVerilog: boolean, isRust: boolean = false): AssetFragment[] {
+  // Rust accepts /*{json}*/ and //{json} (or ///{json}); the latter has no closing
+  // comment delimiter, so it runs to end of line.
+  var re1 = isRust
+    ? /\/\*(\{[^\n]+?\})\*\/|\/\/\/?[ \t]*(\{[^\n]+?\})/g
+    : /[/;][*;]([{].+[}])[*;][/;]/g;
   var result: AssetFragment[] = [];
   var m;
   while (m = re1.exec(data)) {
+    var jsonstr = m[1] || m[2];
     var start = m.index + m[0].length;
     var end;
     if (isVerilog) {
       end = data.indexOf("end", start);
+    } else if (isRust) {
+      end = findRustDataEnd(data, start);
     } else if (m[0].startsWith(';;')) {
       end = data.indexOf(';;', start);
       if (end == data.indexOf(';;{', start)) {
@@ -437,13 +515,13 @@ export function scanTextForAssetFragments(data: string, isVerilog: boolean): Ass
     var header = m[0];
     var endline = end >= 0 ? getLineNumber(data, end) : '???';
     if (end < 0) {
-      var closingDelim = isVerilog ? '"end"' : m[0].startsWith(';;') ? '";;"' : '";"';
+      var closingDelim = isVerilog ? '"end"' : isRust ? '"]"' : m[0].startsWith(';;') ? '";;"' : '";"';
       result.push({ header: header, startline: startline, endline: endline, error: `No closing ${closingDelim} found after asset header` });
     } else if (end <= start) {
       result.push({ header: header, startline: startline, endline: endline, error: `Empty data block after asset header` });
     } else {
       try {
-        var jsontxt = m[1].replace(/([A-Za-z_]\w*):/g, '"$1":'); // fix lenient JSON
+        var jsontxt = jsonstr.replace(/([A-Za-z_]\w*):/g, '"$1":'); // fix lenient JSON
         var json = JSON.parse(jsontxt);
         // C23 #embed "file.bin" -- data lives in a separate binary file, not inline
         var embedMatch = /#embed\s+"(.+?)"/.exec(data.substring(start, end));
@@ -1290,6 +1368,15 @@ export function findNamedArray(text: string, name: string): number[] | null {
     var body = text.substring(m.index + m[0].length, i - 1).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
     return parseHexWords(convertToHexStatements(body.replace(/[{}]/g, ' ')));
   }
+  // Rust array: `name: [T; N] = [ ... ]` / `const name = [ ... ]` (also `&[ ... ]`)
+  var rm = new RegExp('\\b' + name + '\\s*(?::\\s*[^=\\n]*)?=\\s*&?\\s*\\[').exec(text);
+  if (rm) {
+    var ropen = rm.index + rm[0].length - 1; // index of the array literal '['
+    var rclose = findMatchingBracket(text, ropen);
+    if (rclose < 0) return null;
+    var rbody = text.substring(ropen + 1, rclose).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+    return parseHexWords(convertToHexStatements(rbody));
+  }
   var lm = new RegExp('^[ \\t]*_?' + name + ':', 'm').exec(text);
   if (lm) {
     var rest = text.substring(lm.index + lm[0].length);
@@ -1408,6 +1495,7 @@ export class ImageChooser {
   width: number;
   height: number;
   gapX: number | null = null;
+  gapBits: number = 8;
   viewers: Viewer[];
 
   recreate(parentdiv: JQuery, onclick) {
@@ -1422,6 +1510,7 @@ export class ImageChooser {
       viewer.width = this.width;
       viewer.height = this.height;
       viewer.gapX = this.gapX;
+      viewer.gapBits = this.gapBits;
       viewer.recreate();
       viewer.canvas.style.width = (viewer.displayWidth * cscale) + 'px'; // TODO
       viewer.canvas.title = '$' + hex(i);
@@ -1666,7 +1755,8 @@ export class CharmapEditor extends PixNode {
     chooser.height = this.fmt.h || 1;
     var artBit = getArtBit(this.fmt);
     if (artBit != null) {
-      chooser.gapX = this.fmt.brev ? artBit + 1 : artBit;
+      chooser.gapX = artBit;
+      chooser.gapBits = this.fmt.bpw || 8;
     }
     chooser.recreate(agrid, (index, viewer) => {
       // TODO: variable scale?
@@ -1708,17 +1798,10 @@ export class CharmapEditor extends PixNode {
 
   updateArtInfo() {
     if (!this.fmt.art || !this.chooser || !this.chooser.viewers) return;
-    var bitsperword = this.fmt.bpw || 8;
-    var artBit = getArtBit(this.fmt)!;
     var indexedImages = this.left.images;
     if (!indexedImages) return;
     for (var i = 0; i < this.chooser.viewers.length; i++) {
-      var viewer = this.chooser.viewers[i];
-      viewer.artInfo = {
-        artBit: artBit,
-        bitsperword: bitsperword,
-        indexedImage: indexedImages[i]
-      };
+      this.chooser.viewers[i].artInfo = { indexedImage: indexedImages[i] };
     }
   }
 
@@ -1774,7 +1857,8 @@ export class Viewer {
 
   width: number;
   height: number;
-  gapX: number | null = null;
+  gapX: number | null = null;   // leftmost artifact column in each word
+  gapBits: number = 8;          // bits per word; artifact columns repeat every gapBits
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
   imagedata: ImageData;
@@ -1782,10 +1866,18 @@ export class Viewer {
   displayImageData: ImageData;
   displayRgbData: Uint32Array;
   peerviewers: Viewer[];
-  artInfo: { artBit: number, bitsperword: number, indexedImage: Uint8Array } | null = null;
+  artInfo: { indexedImage: Uint8Array } | null = null;
+
+  get artColumnCount(): number {
+    return this.gapX == null ? 0 : countArtColumns(this.width, this.gapX, this.gapBits);
+  }
 
   get displayWidth(): number {
-    return this.width + (this.gapX != null ? 1 : 0);
+    return this.width;
+  }
+
+  isArtColumn(x: number): boolean {
+    return this.gapX != null && isArtColumn(x, this.width, this.gapX, this.gapBits);
   }
 
   recreate() {
@@ -1803,6 +1895,7 @@ export class Viewer {
     this.width = pv.width;
     this.height = pv.height;
     this.gapX = pv.gapX;
+    this.gapBits = pv.gapBits;
     this.imagedata = pv.imagedata;
     this.rgbdata = pv.rgbdata;
     this.canvas = this.newCanvas();
@@ -1832,18 +1925,13 @@ export class Viewer {
     }
     for (let v of this.peerviewers) {
       if (v.gapX != null && v.displayRgbData) {
-        var gx = v.gapX;
-        var dw = v.displayWidth;
-        for (var y = 0; y < this.height; y++) {
-          var srcOfs = y * this.width;
-          var dstOfs = y * dw;
-          for (var x = 0; x < gx; x++) {
-            v.displayRgbData[dstOfs + x] = this.rgbdata[srcOfs + x];
-          }
-          v.displayRgbData[dstOfs + gx] = 0x00000000; // Transparent gap column.
-          for (var x = gx; x < this.width; x++) {
-            v.displayRgbData[dstOfs + x + 1] = this.rgbdata[srcOfs + x];
-          }
+        // Same layout as rgbdata. The artifact bit is drawn as a 2-color pixel
+        // (so its 0/1 state is visible) but half-transparent, so a solid grey
+        // palette entry doesn't hide what's behind it. Only this display copy
+        // is faded; rgbdata keeps the real palette color (toggle reads it back).
+        for (var i = 0; i < this.rgbdata.length; i++) {
+          var px = this.rgbdata[i];
+          v.displayRgbData[i] = v.isArtColumn(i % this.width) ? ((px & 0x00ffffff) | 0x80000000) >>> 0 : px;
         }
         v.ctx.putImageData(v.displayImageData, 0, 0);
       } else {
@@ -1909,7 +1997,6 @@ class PixEditor extends Viewer {
     var dw = this.displayWidth;
     var x = Math.floor(e.offsetX * dw / $(this.canvas).width());
     var y = Math.floor(e.offsetY * this.height / $(this.canvas).height());
-    if (this.gapX != null && x > this.gapX) x--;
     return { x: x, y: y };
   }
 
@@ -1990,27 +2077,25 @@ class PixEditor extends Viewer {
   }
 
   isArtPixel(x: number): boolean {
-    if (!this.artInfo) return false;
-    return (x % this.artInfo.bitsperword) == this.artInfo.artBit;
+    return this.isArtColumn(Math.round(x));
   }
 
   toggleArtPixel(x: number, y: number): number {
-    var info = this.artInfo;
-    if (!info) return -1;
+    if (x < 0 || x >= this.width || y < 0 || y >= this.height) return -1;
     var ofs = y * this.width + x;
-    var newIdx = info.indexedImage[ofs] ? 0 : 1;
+    // read the state from what is on screen: the indexed image can be stale
+    var newIdx = this.rgbdata[ofs] == this.palette[0] ? 1 : 0;
     this.setArtPixel(x, y, newIdx);
     return newIdx;
   }
 
   setArtPixel(x: number, y: number, idx: number): void {
-    var info = this.artInfo;
-    if (!info) return;
     if (x < 0 || x >= this.width || y < 0 || y >= this.height) return;
     var ofs = y * this.width + x;
-    if (info.indexedImage[ofs] == idx) return;
-    info.indexedImage[ofs] = idx;
     this.rgbdata[ofs] = this.palette[idx];
+    // keep the indexed image (which writes the words back) in step
+    var indexed = this.artInfo && this.artInfo.indexedImage;
+    if (indexed && ofs < indexed.length) indexed[ofs] = idx;
     this.updateImage();
   }
 
@@ -2073,11 +2158,10 @@ class PixEditor extends Viewer {
 
   // returns the image with art-bit columns removed, like remapPixels() operates on
   getStrippedPixels(): { pixels: Uint32Array, width: number } {
-    if (!this.artInfo) {
+    if (this.gapX == null) {
       return { pixels: this.rgbdata.slice(), width: this.width };
     }
-    var bpw = this.artInfo.bitsperword;
-    var strippedWidth = this.width - Math.floor(this.width / bpw);
+    var strippedWidth = this.width - this.artColumnCount;
     var stripped = new Uint32Array(strippedWidth * this.height);
     this.copyNonArtPixels(stripped, strippedWidth, this.rgbdata, this.width);
     return { pixels: stripped, width: strippedWidth };
@@ -2128,9 +2212,8 @@ class PixEditor extends Viewer {
     // Strip art bit columns so transforms ignore them.
     var savedRgb = this.rgbdata;
     var savedWidth = this.width;
-    if (this.artInfo) {
-      var bpw = this.artInfo.bitsperword;
-      var strippedWidth = this.width - Math.floor(this.width / bpw);
+    if (this.gapX != null) {
+      var strippedWidth = this.width - this.artColumnCount;
       var stripped = new Uint32Array(strippedWidth * this.height);
       this.copyNonArtPixels(stripped, strippedWidth, this.rgbdata, this.width);
       this.rgbdata = stripped;
@@ -2147,7 +2230,7 @@ class PixEditor extends Viewer {
     // Restore art bit columns from the original data.
     this.rgbdata = savedRgb;
     this.width = savedWidth;
-    if (this.artInfo) {
+    if (this.gapX != null) {
       this.copyNonArtPixels(this.rgbdata, this.width, pixels, strippedWidth);
     } else {
       this.rgbdata.set(pixels);

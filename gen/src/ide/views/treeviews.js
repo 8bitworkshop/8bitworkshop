@@ -60,6 +60,7 @@ class TreeNode {
     update(obj) {
         this.getDiv();
         var text = "";
+        var title = obj && typeof obj.$$title == 'string' ? obj.$$title : "";
         // is it a function? call it first, if we are expanded
         // TODO: only call functions w/ signature
         if (obj && obj.$$ && typeof obj.$$ == 'function' && this._content != null) {
@@ -169,6 +170,9 @@ class TreeNode {
         if (this._inline.innerText != text) {
             this._inline.innerText = text;
         }
+        if (this._header.title != title) {
+            this._header.title = title;
+        }
     }
 }
 function createTreeRootNode(parent, view) {
@@ -205,7 +209,7 @@ exports.DebugBrowserView = DebugBrowserView;
 class CallGraphView extends debugviews_1.ProbeViewBaseBase {
     constructor() {
         super(...arguments);
-        this.builder = new callgraph_1.CallGraphBuilder(pc => this.classify(pc), pc => this.addr2str(pc));
+        this.builder = new callgraph_1.CallGraphBuilder(pc => this.classify(pc), pc => this.addr2symbol(pc) || '$' + (0, util_1.hex)(pc));
         this.kinds = new Map();
         this.cumulativeData = true;
     }
@@ -267,11 +271,17 @@ class CallGraphView extends debugviews_1.ProbeViewBaseBase {
     callees(node, base) {
         const out = {};
         for (const [name, c] of Object.entries(node.calls)) {
-            // count, share of total, clocks (total/self), scanlines
-            let text = c.count + "x " + (100 * c.total / base).toFixed(1) + "% " + c.total + (c.self != c.total ? "/" + c.self : "");
+            // count, share of all clocks, own share when it calls something, clocks
+            let text = c.count + "x " + (100 * c.total / base).toFixed(1) + "%";
+            if (c.self != c.total)
+                text += " (" + (100 * c.self / base).toFixed(1) + "% self)";
+            text += " " + (0, util_1.formatClocks)(c.total);
             if (c.startLine != null)
                 text += " @" + c.startLine + (c.endLine != null && c.endLine != c.startLine ? "-" + c.endLine : "");
-            out[name] = Object.assign({ $$text: text }, this.callees(c, base));
+            let title = c.count + " calls, " + c.total + " clocks (" + c.self + " self)";
+            if (c.$$PC != null)
+                title += " at $" + (0, util_1.hex)(c.$$PC);
+            out[name] = Object.assign({ $$text: text, $$title: title }, this.callees(c, base));
         }
         return out;
     }

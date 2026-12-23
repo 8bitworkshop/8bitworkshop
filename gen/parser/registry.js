@@ -46,13 +46,19 @@ const lang_wiz_1 = require("./lang-wiz");
 const lang_verilog_1 = require("./lang-verilog");
 const lang_inform6_1 = require("./lang-inform6");
 const lang_dialog_1 = require("./lang-dialog");
+const lang_uasm_1 = require("./lang-uasm");
 const lang_basic_1 = require("./lang-basic");
 const lang_fastbasic_1 = require("./lang-fastbasic");
 const lang_bataribasic_1 = require("./lang-bataribasic");
 const lang_markdown_1 = require("@codemirror/lang-markdown");
+const lang_rust_1 = require("@codemirror/lang-rust");
 exports.parserRegistry = {
     'text/x-csrc': {
         language: lang_c.c(),
+        parser: null // Lezer-based, extracted via lrextract.ts
+    },
+    rust: {
+        language: (0, lang_rust_1.rust)(),
         parser: null // Lezer-based, extracted via lrextract.ts
     },
     '6502': {
@@ -66,6 +72,10 @@ exports.parserRegistry = {
     'text/x-wiz': {
         language: (0, lang_wiz_1.wiz)(),
         parser: lang_wiz_1.wizStreamParser
+    },
+    uasm: {
+        language: (0, lang_uasm_1.uasm)(),
+        parser: lang_uasm_1.uasmStreamParser
     },
     verilog: {
         language: (0, lang_verilog_1.verilog)(),

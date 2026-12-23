@@ -461,10 +461,10 @@ class WASIRunner {
         }
         else {
             if (file == null)
-                return WASIErrors.NOSYS;
+                return WASIErrors.NOENT;
             if (o_flags & FDOpenFlags.DIRECTORY) { // check type
                 if (file.type !== FDType.DIRECTORY)
-                    return WASIErrors.NOSYS;
+                    return WASIErrors.NOTDIR;
             }
             if (o_flags & FDOpenFlags.EXCL)
                 return WASIErrors.INVAL; // already exists

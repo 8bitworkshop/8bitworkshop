@@ -227,5 +227,13 @@ const util_1 = require("../../src/common/util");
         const diff = (0, util_1.highlightDifferences)('hello world', 'hello there');
         assert_1.default.ok(diff.includes('hilite'));
     });
+    (0, mocha_1.it)('highlightDifferences should escape HTML', function () {
+        // debug info has the program's own strings in it (e.g. BASIC variables)
+        const img = 'A$ = "<img src onerror=pwn()>"\n';
+        for (const prev of [img, 'A$ = ""\n', '']) {
+            const diff = (0, util_1.highlightDifferences)(prev, img);
+            assert_1.default.ok(!diff.includes('<img') && diff.includes('&lt;img'), diff);
+        }
+    });
 });
 //# sourceMappingURL=testcommon.js.map

@@ -116,6 +116,18 @@ class CodeProject {
         worker.onmessage = (e) => {
             this.receiveWorkerMessage(e.data);
         };
+        worker.onerror = (e) => {
+            var _a;
+            // The worker died (a toolchain that would not load, say). Report it
+            // instead of waiting forever for a build result that never arrives.
+            console.error('worker error', e.message || e);
+            this.pendingWorkerMessages = 0;
+            this.isCompiling = false;
+            if (this.callbackBuildStatus)
+                this.callbackBuildStatus(false);
+            var msg = e.message || 'Worker error';
+            (_a = this.callbackBuildResult) === null || _a === void 0 ? void 0 : _a.call(this, { errors: [{ line: 0, msg: msg }] });
+        };
         filesystem.onFileSystemUpdate(async (path) => {
             if (path in this.filedata) {
                 var data = await this.filesystem.getFileData(path);

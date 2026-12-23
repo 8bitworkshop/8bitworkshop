@@ -14,9 +14,12 @@ const pixeleditor_1 = require("../../src/ide/pixeleditor");
 //  - inline data blocks must contain exactly the number of words required by fmt
 //  - #embed'd binary files must exist and have exactly the required byte length
 const PRESETS_DIR = path_1.default.join(process.cwd(), 'presets');
-const TEXT_EXTENSIONS = new Set(['.c', '.h', '.a', '.s', '.asm', '.dasm', '.v', '.inc', '.cfg', '.mac']);
+const TEXT_EXTENSIONS = new Set(['.c', '.h', '.a', '.s', '.asm', '.dasm', '.v', '.inc', '.cfg', '.mac', '.rs']);
 function isVerilogFile(relpath) {
     return relpath.includes('verilog') || relpath.endsWith('.v');
+}
+function isRustFile(relpath) {
+    return relpath.endsWith('.rs');
 }
 function* walkFiles(dir) {
     for (const entry of fs_1.default.readdirSync(dir, { withFileTypes: true })) {
@@ -49,7 +52,7 @@ function scanAllPresets() {
         // skip binary files that slipped through the extension filter
         if (/\0/.test(data.slice(0, 2000)))
             continue;
-        for (const frag of (0, pixeleditor_1.scanTextForAssetFragments)(data, isVerilogFile(relpath))) {
+        for (const frag of (0, pixeleditor_1.scanTextForAssetFragments)(data, isVerilogFile(relpath), isRustFile(relpath))) {
             result.push({ relpath, frag });
         }
     }

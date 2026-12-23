@@ -195,6 +195,12 @@ function receiveMessage(event) {
             event.source.postMessage({ ack: cmd, replay: replay }, event.origin);
         }
         else if (cmd == 'watchState') {
+            // runs caller-supplied code in our origin (which has the user's
+            // projects), so only accept it from our own site, never a third-party embedder
+            if (!(0, util_2.isSameOriginMessage)(event.origin, window.location.origin)) {
+                console.log("Ignoring watchState from untrusted origin: " + event.origin);
+                return;
+            }
             var watchfn = new Function('platform', 'state', event.data.fn);
             exports.stateRecorder.callbackNewCheckpoint = (state) => {
                 event.source.postMessage({ ack: cmd, state: watchfn(exports.platform, state) }, event.origin);
@@ -202,7 +208,8 @@ function receiveMessage(event) {
         }
         else if (cmd == 'recordVideo') {
             recordVideo(event.data.intervalMsec, event.data.maxFrames, function (blob) {
-                if (event.data.filename) {
+                // other sites get the GIF back in the reply, but can't start a download
+                if ((0, util_2.canSaveRecording)(event.origin, event.data.filename, window.location.origin)) {
                     (0, file_saver_1.saveAs)(blob, event.data.filename);
                 }
                 event.source.postMessage({ ack: cmd, gif: blob }, event.origin);

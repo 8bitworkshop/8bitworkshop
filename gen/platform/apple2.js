@@ -18,7 +18,7 @@ const APPLE2_PRESETS = [
     { id: 'farmhouse.c', name: "Farmhouse Adventure" },
     { id: 'yum.c', name: "Yum Dice Game" },
     { id: 'lz4test.c', name: "LZ4 Decompressor" },
-    { id: 'hgrtest.a', name: "HGR Test", category: "Assembly Language" },
+    { id: 'hgrtest.a', name: "HGR Test", category: "Assembly" },
     { id: 'conway.a', name: "Conway's Game of Life" },
     { id: 'lz4fh.a', name: "LZ4FH Decompressor" },
     { id: 'deltamod.dasm', name: "Delta Modulation Audio" },
@@ -35,6 +35,8 @@ const APPLE2_PRESETS = [
 class Apple2MAMEPlatform extends mameplatform_1.BaseMAME6502Platform {
     constructor() {
         super(...arguments);
+        // MAME's apple2e driver emulates a //e, so it has a 65C02
+        this.cpu65c02 = true;
         this.getOpcodeMetadata = baseplatform_1.getOpcodeMetadata_6502;
         this.getToolForFilename = toolselect_1.getToolForFilename_apple2;
     }
@@ -64,7 +66,8 @@ class Apple2MAMEPlatform extends mameplatform_1.BaseMAME6502Platform {
 class NewApple2Platform extends baseplatform_2.Base6502MachinePlatform {
     constructor() {
         super(...arguments);
-        // TODO loadBIOS(bios)	{ this.machine.loadBIOS(a); }
+        // A real 16K //e ROM can be dropped in as "apple2.enh.rom"; the built-in
+        // Apple2Go ROM keeps booting the same way when there isn't one.
         this.getMemoryMap = function () {
             return {
                 main: [
@@ -111,6 +114,42 @@ class NewApple2Platform extends baseplatform_2.Base6502MachinePlatform {
     }
     ;
 }
+/// Apple //e (enhanced): 128K, 80-column text, double hi-res.
+///
+/// Named `apple2.enh` so `getBasePlatform()` resolves it to `apple2`: the
+/// presets, toolchain filesystem and tool selection are shared with the II+
+/// platform, the same way `gb.color` shares `presets/gb/`.
+class NewApple2EnhancedPlatform extends NewApple2Platform {
+    constructor() {
+        super(...arguments);
+        // the //e has a 65C02, so disassemble STZ/BRA/PHX/... instead of NOPs and KILs
+        this.cpu65c02 = true;
+        // and take instruction lengths/cycles from its (patched) table, not the NMOS copy
+        this.getOpcodeMetadata = (opcode, address) => this.machine ? this.machine.cpu.getOpcodeMetadata(opcode) : (0, baseplatform_1.getOpcodeMetadata_6502)(opcode, address);
+        this.getMemoryMap = function () {
+            return {
+                main: [
+                    { name: 'Zero Page RAM', start: 0x0, size: 0x100, type: 'ram' },
+                    { name: 'Line Input RAM', start: 0x200, size: 0x100, type: 'ram' },
+                    { name: 'RAM', start: 0x300, size: 0xc0, type: 'ram' },
+                    { name: 'DOS Vectors', start: 0x3c0, size: 0x40, type: 'ram' },
+                    { name: 'Text/Lores Page 1', start: 0x400, size: 0x400, type: 'ram' },
+                    { name: 'RAM', start: 0x800, size: 0x1800, type: 'ram' },
+                    { name: 'Hires Page 1', start: 0x2000, size: 0x2000, type: 'ram' },
+                    { name: 'Hires Page 2', start: 0x4000, size: 0x2000, type: 'ram' },
+                    { name: 'RAM', start: 0x6000, size: 0x6000, type: 'ram' },
+                    { name: 'I/O', start: 0xc000, size: 0x1000, type: 'io' },
+                    { name: 'ROM', start: 0xd000, size: 0x3000, type: 'rom' },
+                ],
+                aux: [
+                    { name: 'Aux RAM (RAMRD/RAMWRT)', start: 0x200, size: 0xbe00, type: 'ram' },
+                ]
+            };
+        };
+    }
+    newMachine() { return new apple2_1.AppleII(true); }
+}
 emu_1.PLATFORMS['apple2.mame'] = Apple2MAMEPlatform;
 emu_1.PLATFORMS['apple2'] = NewApple2Platform;
+emu_1.PLATFORMS['apple2.enh'] = NewApple2EnhancedPlatform;
 //# sourceMappingURL=apple2.js.map

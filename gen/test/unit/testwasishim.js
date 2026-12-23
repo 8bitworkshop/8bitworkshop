@@ -160,10 +160,10 @@ describe('test WASI oscar64', function () {
         const zipdata = fs.readFileSync(`./src/worker/fs/oscar64-fs.zip`);
         let oscar64_fs = await (0, wasiutils_1.unzipWASIFilesystem)(zipdata, "./");
         shim.fs.setParent(oscar64_fs);
-        shim.fs.putFile("./main.c", `#include <stdio.h>\nint main() { printf("FOO"); return 0; }`);
+        shim.fs.putFile("./main.c", `#include <stdio.h>\nint main() { unsigned char x = 42; printf("FOO%d", x); return 0; }`);
         shim.addPreopenDirectory("include");
         shim.addPreopenDirectory(".");
-        shim.setArgs(["oscar64", '-v', '-gp', '-ii=include', '-o=./foo.prg', 'main.c']);
+        shim.setArgs(["oscar64", '-v', '-O0', '-gp', '-ii=include', '-o=./foo.prg', 'main.c']);
         let errno = shim.run();
         const stdout = shim.fds[1].getBytesAsString();
         const stderr = shim.fds[2].getBytesAsString();
@@ -174,6 +174,7 @@ describe('test WASI oscar64', function () {
         assert_1.default.ok(shim.fs.getFile("./foo.map"), "foo.map not written");
         assert_1.default.ok(shim.fs.getFile("./foo.lbl"), "foo.lbl not written");
         assert_1.default.ok(shim.fs.getFile("./foo.asm"), "foo.asm not written");
+        assert_1.default.ok(shim.fs.getFile("./foo.dbj"), "foo.dbj not written");
         // parse the map file for segments and symbols
         let mapout = shim.fs.getFile("./foo.map").getBytesAsString();
         let parsed = (0, oscar64parse_1.parseOscar64Map)(mapout);
@@ -189,6 +190,10 @@ describe('test WASI oscar64', function () {
         assert_1.default.ok(listing.asmlines.length > 0);
         assert_1.default.ok(listing.srclines.length > 0);
         assert_1.default.ok(listing.srclines[0].offset > 0);
+        // parse the source-level debug JSON
+        let dbjout = shim.fs.getFile("./foo.dbj").getBytesAsString();
+        let dbj = (0, oscar64parse_1.parseOscar64Dbj)(dbjout);
+        assert_1.default.ok(dbj.sourceVariables.some(v => v.name == 'x'), JSON.stringify(dbj.sourceVariables));
     });
 });
 describe('WASIMemoryFilesystem path handling', function () {
@@ -198,6 +203,12 @@ describe('WASIMemoryFilesystem path handling', function () {
         assert_1.default.strictEqual((0, wasishim_1.normalizeWASIPath)('/root/../root/a.asm'), '/root/a.asm');
         assert_1.default.strictEqual((0, wasishim_1.normalizeWASIPath)('.'), '.');
         assert_1.default.strictEqual((0, wasishim_1.normalizeWASIPath)('/'), '/');
+    });
+    it('reports a missing file as NOENT, not NOSYS', function () {
+        const wasi = new wasishim_1.WASIRunner();
+        assert_1.default.strictEqual(wasi.openFile('./missing.bin', 0), wasishim_1.WASIErrors.NOENT);
+        wasi.fs.putFile('./plain.bin', 'x');
+        assert_1.default.strictEqual(wasi.openFile('./plain.bin', wasishim_1.FDOpenFlags.DIRECTORY), wasishim_1.WASIErrors.NOTDIR);
     });
     it('finds files written with a different leading ./ depth', function () {
         const fsys = new wasishim_1.WASIMemoryFilesystem();

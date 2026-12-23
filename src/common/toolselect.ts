@@ -8,6 +8,11 @@ import { getBasePlatform, getRootBasePlatform } from "./util";
 
 export type ToolSelector = (fn: string) => string;
 
+/** True for urust source: Rust (`.rs`) or its `.uasm` assembly front end. */
+export function isUrustSource(fn: string): boolean {
+  return fn.endsWith(".rs") || fn.endsWith(".uasm");
+}
+
 ////// per architecture
 
 export function getToolForFilename_6502(fn: string): string {
@@ -26,6 +31,7 @@ export function getToolForFilename_6502(fn: string): string {
   if (fn.endsWith(".cpp")) return "oscar64";
   if (fn.endsWith(".cc")) return "oscar64";
   if (fn.endsWith(".o64")) return "oscar64";
+  if (isUrustSource(fn)) return "urust";
   return "dasm"; // .a
 }
 
@@ -38,7 +44,27 @@ export function getToolForFilename_z80(fn: string): string {
   if (fn.endsWith(".scc")) return "sccz80";
   if (fn.endsWith(".z")) return "zmac";
   if (fn.endsWith(".wiz")) return "wiz";
+  if (isUrustSource(fn)) return "urust";
   return "zmac";
+}
+
+// CVBasic is a portable BASIC: the same .bas source builds for Colecovision,
+// MSX, SG-1000/MSM and NES, so each of those platforms sends .bas to it while
+// its other extensions keep their usual tools.
+function withCVBasic(sel: ToolSelector): ToolSelector {
+  return (fn: string) => fn.endsWith(".bas") ? "cvbasic" : sel(fn);
+}
+
+export function getToolForFilename_coleco(fn: string): string {
+  return withCVBasic(getToolForFilename_z80)(fn);
+}
+
+export function getToolForFilename_msx(fn: string): string {
+  return withCVBasic(getToolForFilename_z80)(fn);
+}
+
+export function getToolForFilename_sms(fn: string): string {
+  return withCVBasic(getToolForFilename_z80)(fn);
 }
 
 export function getToolForFilename_6809(fn: string): string {
@@ -46,6 +72,7 @@ export function getToolForFilename_6809(fn: string): string {
   if (fn.endsWith(".h")) return "cmoc";
   if (fn.endsWith(".xasm")) return "xasm6809";
   if (fn.endsWith(".lwasm")) return "lwasm";
+  if (isUrustSource(fn)) return "urust";
   return "cmoc";
 }
 
@@ -58,6 +85,7 @@ export function getToolForFilename_arm32(fn: string): string {
 
 ////// per platform
 
+// TODO: merge with getToolForFilename_6502?
 export function getToolForFilename_vcs(fn: string): string {
   if (fn.endsWith(".cc2600")) return "cc2600";
   if (fn.endsWith("-llvm.c")) return "remote:llvm-mos";
@@ -69,6 +97,7 @@ export function getToolForFilename_vcs(fn: string): string {
   if (fn.endsWith(".c")) return "cc65";
   //if (fn.endsWith(".h")) return "cc65";
   if (fn.endsWith(".ecs")) return "ecs";
+  if (isUrustSource(fn)) return "urust";
   return "dasm";
 }
 
@@ -91,6 +120,7 @@ export function getToolForFilename_apple2(fn: string): string {
 export function getToolForFilename_nes(fn: string): string {
   //if (fn.endsWith(".asm")) return "ca65"; // .asm uses ca65
   if (fn.endsWith(".nesasm")) return "nesasm";
+  if (fn.endsWith(".bas")) return "cvbasic";
   return getToolForFilename_6502(fn);
 }
 
@@ -139,15 +169,15 @@ const PLATFORM_TOOLS: { [platform: string]: ToolSelector } = {
   'vector-z80color': getToolForFilename_z80,
   'williams-z80': getToolForFilename_z80,
   'astrocade': getToolForFilename_z80,
-  'coleco': getToolForFilename_z80,
+  'coleco': getToolForFilename_coleco,
   'cpc': getToolForFilename_z80,
   'galaxian': getToolForFilename_z80,
   'gb': getToolForFilename_z80,
   'mcr': getToolForFilename_z80,
-  'msx': getToolForFilename_z80,
+  'msx': getToolForFilename_msx,
   'mw8080bw': getToolForFilename_z80,
   'pacman': getToolForFilename_z80,
-  'sms': getToolForFilename_z80,
+  'sms': getToolForFilename_sms,
   'sound_konami': getToolForFilename_z80,
   'sound_williams': getToolForFilename_z80,
   'vicdual': getToolForFilename_z80,
@@ -155,6 +185,7 @@ const PLATFORM_TOOLS: { [platform: string]: ToolSelector } = {
   // 6809
   'williams': getToolForFilename_6809,
   'vectrex': getToolForFilename_6809,
+  'coco': getToolForFilename_6809,
   // other
   'arm32': getToolForFilename_arm32,
   'channelf': getToolForFilename_channelf,

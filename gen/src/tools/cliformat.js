@@ -17,6 +17,7 @@ exports.output = output;
 exports.fail = fail;
 exports.hexdump = hexdump;
 const util_1 = require("../common/util");
+const toolmeta_1 = require("../common/toolmeta");
 exports.c = {
     reset: '\x1b[0m',
     bold: '\x1b[1m',
@@ -138,6 +139,12 @@ function formatBuild(data) {
             if (loc)
                 loc += ` ${exports.c.dim}-${exports.c.reset} `;
             console.log(`  ${exports.c.red}●${exports.c.reset} ${loc}${err.msg || err.message || JSON.stringify(err)}`);
+            for (const help of err.help || []) {
+                console.log(`      ${exports.c.dim}= help:${exports.c.reset} ${help}`);
+            }
+            const url = (0, toolmeta_1.urustErrorDocURL)(err.topic);
+            if (url)
+                console.log(`      ${exports.c.dim}see ${url}${exports.c.reset}`);
         }
         return;
     }

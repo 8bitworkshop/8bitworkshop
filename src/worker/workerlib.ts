@@ -8,6 +8,7 @@ import * as path from 'path';
 import { store, builder } from "./builder";
 import { emglobal } from "./wasmutils";
 import { setupRequireFunction, handleMessage } from "./workermain";
+import { ignoreGlueProcessHandlers, noteGlueScript } from "./gluehandlers";
 
 export { handleMessage };
 
@@ -15,58 +16,56 @@ export { store, builder };
 export { PLATFORM_PARAMS } from "./platforms";
 export { TOOLS } from "./workertools";
 
+type BlobPart = string | ArrayBuffer | Uint8Array | ArrayBufferView;
+
 class Blob {
-  private data: string;
+  private bytes: Uint8Array;
   size: number;
   length: number;
-  constructor(data: string) {
-    this.data = data;
-    this.size = data.length;
-    this.length = data.length;
+  constructor(parts: BlobPart | BlobPart[]) {
+    var list = Array.isArray(parts) ? parts : [parts];
+    var chunks: Uint8Array[] = [];
+    var total = 0;
+    for (var p of list) {
+      var b: Uint8Array;
+      if (typeof p == 'string') {
+        // a binary string: one byte per character
+        b = new Uint8Array(p.length);
+        for (var i = 0; i < p.length; i++) b[i] = p.charCodeAt(i) & 0xff;
+      } else if (ArrayBuffer.isView(p)) {
+        b = new Uint8Array(p.buffer, p.byteOffset, p.byteLength);
+      } else {
+        b = new Uint8Array(p);
+      }
+      chunks.push(b);
+      total += b.length;
+    }
+    this.bytes = new Uint8Array(total);
+    var off = 0;
+    for (var c of chunks) {
+      this.bytes.set(c, off);
+      off += c.length;
+    }
+    this.size = total;
+    this.length = total;
   }
-  slice(a: number, b: number): Blob {
-    return new Blob(this.data.slice(a, b));
+  slice(a?: number, b?: number): Blob {
+    return new Blob(this.bytes.slice(a, b));
   }
   arrayBuffer(): Uint8Array {
     return this.asArrayBuffer();
   }
   asArrayBuffer(): Uint8Array {
-    var buf = new ArrayBuffer(this.data.length);
-    var arr = new Uint8Array(buf);
-    for (var i = 0; i < this.data.length; i++)
-      arr[i] = this.data.charCodeAt(i);
-    return arr;
+    return this.bytes.slice();
   }
 }
 
-/** Scripts loaded through the importScripts shim (Emscripten glue) */
-const importedScripts = new Set<string>();
-const GLUE_EVENTS = ['uncaughtException', 'unhandledRejection'];
-let glueHandlersIgnored = false;
-
-/**
- * Emscripten glue running under Node adds uncaughtException and
- * unhandledRejection handlers every time a tool module is instantiated. They
- * rethrow or abort, which kills a long-lived host (the VS Code extension), and
- * they pile up, one pair per tool per build. Drop the ones the glue adds; the
- * build catches tool errors itself.
- */
-function ignoreGlueProcessHandlers() {
-  if (glueHandlersIgnored) return;
-  glueHandlersIgnored = true;
-  const fromGlue = () => {
-    const stack = new Error().stack || '';
-    for (const script of importedScripts) if (stack.includes(script)) return true;
-    return false;
-  };
-  for (const method of ['on', 'addListener', 'prependListener'] as const) {
-    const original = process[method];
-    (process as any)[method] = function (event: string | symbol, listener: (...args: any[]) => void) {
-      if (GLUE_EVENTS.includes(event as string) && fromGlue()) return this;
-      return original.call(this, event, listener);
-    };
-  }
-}
+// The Emscripten glue running under Node adds uncaughtException and
+// unhandledRejection handlers every time a tool module is instantiated. They
+// rethrow or abort, which kills a long-lived host (the VS Code extension, the
+// CLI, a mocha worker), and they pile up, one pair per tool per build.
+// ignoreGlueProcessHandlers() drops the ones the glue adds; the build
+// catches tool errors itself.
 
 /**
  * Set up the Node.js environment to provide XMLHttpRequest, fetch, and other
@@ -114,6 +113,9 @@ export function setupNodeEnvironment(rootDir: string = process.cwd()) {
     this.send = function () { };
   };
 
+  // Blob factory for the worker code (see wasmutils.makeBlob)
+  emglobal.makeBlob = (bytes: Uint8Array) => new Blob(bytes);
+
   // FileReaderSync shim
   emglobal.FileReaderSync = function () {
     this.readAsArrayBuffer = function (blob: any) {
@@ -144,7 +146,7 @@ export function setupNodeEnvironment(rootDir: string = process.cwd()) {
     var resolved = scriptPath.replace(/^\.\.\/\.\.\//, '');
     var fullPath = path.resolve(rootDir, resolved);
     var code = fs.readFileSync(fullPath, 'utf-8');
-    importedScripts.add(fullPath);
+    noteGlueScript(fullPath);
     vm.runInThisContext(code, fullPath);
   };
   ignoreGlueProcessHandlers();

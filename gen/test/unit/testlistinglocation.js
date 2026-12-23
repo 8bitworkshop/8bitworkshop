@@ -40,6 +40,21 @@ function makeContext(overrides = {}) {
         assert_1.default.strictEqual(loc.wndid, 'game.c'); // .lst stripped by findWindowWithFilePrefix
         assert_1.default.strictEqual(loc.line, 1);
     });
+    (0, mocha_1.it)('uses a header window for a listing that is not a project file (urust rs8 module)', function () {
+        const ctx = makeContext({
+            listings: {
+                'main.rs': { lines: [], sourcefile: makeFile([{ line: 3, offset: 0x8000 }]) },
+                'rs8/gfx/span.rs': { lines: [], sourcefile: makeFile([{ line: 40, offset: 0x8100 }]) },
+            },
+            // a project window named span.rs must not capture the module's lines
+            findWindowWithFilePrefix: (fn) => fn.startsWith('rs8/gfx/span') ? 'span.rs' : fn,
+            headerWindowFor: (fn) => fn.startsWith('rs8/') ? '#headerview/' + fn.substring(4) : null,
+            isWindow: (id) => id != 'span.rs',
+        });
+        const loc = (0, listinglocation_1.findListingLocation)(0x8102, ctx, LOOKAHEAD);
+        assert_1.default.deepStrictEqual(loc, { wndid: '#headerview/gfx/span.rs', line: 40 });
+        assert_1.default.strictEqual((0, listinglocation_1.findListingLocation)(0x8001, ctx, LOOKAHEAD).wndid, 'main.rs');
+    });
     (0, mocha_1.it)('prefers the assembly listing over the source file when both are present', function () {
         const ctx = makeContext({
             listings: {

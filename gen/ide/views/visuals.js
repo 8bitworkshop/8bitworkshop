@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.tracedLines = exports.highlightLines = exports.errorSpans = exports.showValue = exports.currentPc = exports.errorMessages = void 0;
 const gutter_1 = require("./gutter");
+const errormarkup_1 = require("./errormarkup");
 const traceheat_1 = require("./traceheat");
 const state_1 = require("@codemirror/state");
 const view_1 = require("@codemirror/view");
@@ -28,14 +29,18 @@ const currentPcLineField = state_1.StateField.define({
 });
 // Error message widget to show below error lines
 class ErrorMessageWidget extends view_1.WidgetType {
-    constructor(message, warning) {
+    constructor(message, warning, help, topic) {
         super();
         this.message = message;
         this.warning = warning;
+        this.help = help;
+        this.topic = topic;
     }
     toDOM() {
         let div = document.createElement("div");
-        div.textContent = this.message;
+        div.className = "cm-error-message";
+        (0, errormarkup_1.appendErrorText)(div, this.message);
+        (0, errormarkup_1.appendErrorHelp)(div, this.help, this.topic);
         div.style.cssText = this.warning ? `
       color: #ffcc44;
       background-color: #332900;
@@ -76,7 +81,9 @@ const errorMessageField = state_1.StateField.define({
                             const lineNum = tr.state.doc.lineAt(to).number;
                             if (value.spec.widget instanceof ErrorMessageWidget) {
                                 const widget = value.spec.widget;
-                                existingMessages.set(lineNum, { msg: widget.message, warning: widget.warning });
+                                existingMessages.set(lineNum, {
+                                    msg: widget.message, warning: widget.warning, help: widget.help, topic: widget.topic
+                                });
                             }
                         }
                         catch (_a) { }
@@ -89,7 +96,9 @@ const errorMessageField = state_1.StateField.define({
                     }
                     else {
                         // Add the new message
-                        existingMessages.set(e.value.line, { msg: e.value.msg, warning: e.value.warning });
+                        existingMessages.set(e.value.line, {
+                            msg: e.value.msg, warning: e.value.warning, help: e.value.help, topic: e.value.topic
+                        });
                     }
                     // Build sorted decorations
                     const sortedLines = Array.from(existingMessages.keys()).sort((a, b) => a - b);
@@ -98,7 +107,7 @@ const errorMessageField = state_1.StateField.define({
                             const line = tr.state.doc.line(lineNum);
                             const info = existingMessages.get(lineNum);
                             widgets.push(view_1.Decoration.widget({
-                                widget: new ErrorMessageWidget(info.msg, info.warning),
+                                widget: new ErrorMessageWidget(info.msg, info.warning, info.help, info.topic),
                                 block: true,
                                 side: 1
                             }).range(line.to));

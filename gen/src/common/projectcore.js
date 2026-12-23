@@ -13,6 +13,7 @@ exports.processListings = processListings;
 exports.findSourceFileForPath = findSourceFileForPath;
 exports.getListingForFile = getListingForFile;
 exports.mergeSegments = mergeSegments;
+exports.sourceLineStartPCs = sourceLineStartPCs;
 const util_1 = require("./util");
 const toolmeta_1 = require("./toolmeta");
 const workertypes_1 = require("./workertypes");
@@ -181,6 +182,12 @@ function processListings(listings) {
 function findSourceFileForPath(lst, path) {
     if (!lst || !lst.sourcefiles)
         return null;
+    // a path that ends the same way wins (urust's rs8/console.rs vs
+    // rs8/apple2/console.rs), before the bare filename is compared
+    for (var p in lst.sourcefiles) {
+        if (p == path || p.endsWith('/' + path))
+            return lst.sourcefiles[p];
+    }
     var want = (0, util_1.getFilenameForPath)((0, util_1.getFilenamePrefix)(path));
     for (var p in lst.sourcefiles) {
         if ((0, util_1.getFilenameForPath)((0, util_1.getFilenamePrefix)(p)) == want)
@@ -205,6 +212,10 @@ function getListingForFile(listings, path, mainPath) {
             return withSourceFileForPath(listings[lstfn], stripped);
     }
     for (var lstfn in listings) {
+        if (lstfn.endsWith('/' + stripped)) // e.g. a urust header `gfx/span.rs` for rs8/gfx/span.rs
+            return withSourceFileForPath(listings[lstfn], stripped);
+    }
+    for (var lstfn in listings) {
         if ((0, util_1.getFilenamePrefix)(lstfn) == fnprefix)
             return withSourceFileForPath(listings[lstfn], stripped);
     }
@@ -226,5 +237,33 @@ function mergeSegments(nativeSegs, linkerSegs) {
     }
     segs.sort((a, b) => a.start - b.start);
     return segs;
+}
+/**
+ * The set of PCs that begin a source line, for source-level step over.
+ * Compilers like urust emit one entry per expression, so one source line can
+ * have many entries at consecutive addresses. Only the first entry of each run
+ * (in address order) on the same file+line counts, or step over would stop
+ * after nearly every instruction.
+ */
+function sourceLineStartPCs(listings) {
+    var entries = [];
+    for (var lstfn in listings || {}) {
+        var sourcefile = listings[lstfn].sourcefile;
+        if (!sourcefile)
+            continue;
+        for (var line of sourcefile.lines) {
+            if (line.offset >= 0)
+                entries.push(line);
+        }
+    }
+    entries.sort((a, b) => a.offset - b.offset);
+    var pcs = new Set();
+    var prev = null;
+    for (var e of entries) {
+        if (!prev || prev.line != e.line || prev.path != e.path)
+            pcs.add(e.offset);
+        prev = e;
+    }
+    return pcs;
 }
 //# sourceMappingURL=projectcore.js.map

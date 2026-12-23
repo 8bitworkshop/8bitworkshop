@@ -46,6 +46,7 @@ function importPlatform(name) {
         case "c64": return Promise.resolve().then(() => __importStar(require("../platform/c64")));
         case "channelf": return Promise.resolve().then(() => __importStar(require("../platform/channelf")));
         case "coleco": return Promise.resolve().then(() => __importStar(require("../platform/coleco")));
+        case "coco": return Promise.resolve().then(() => __importStar(require("../platform/coco")));
         case "cpc": return Promise.resolve().then(() => __importStar(require("../platform/cpc")));
         case "devel": return Promise.resolve().then(() => __importStar(require("../platform/devel")));
         case "exidy": return Promise.resolve().then(() => __importStar(require("../platform/exidy")));

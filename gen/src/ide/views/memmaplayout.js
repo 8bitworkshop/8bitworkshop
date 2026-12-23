@@ -52,7 +52,7 @@ function toBlock(seg) {
     return { name: seg.name, start: seg.start, end: segEnd(seg), type: seg.type, lane: 0 };
 }
 function isHiddenSymbol(name) {
-    return name.startsWith('__') || /^[sl]__/.test(name) || name.startsWith('.');
+    return name.startsWith('__') || /^[sl]_/.test(name) || name.startsWith('.');
 }
 // Find variables in RAM segments. Sizes come from symbolsizes when the
 // toolchain reports them; otherwise they are estimated from the gap to the

@@ -74,6 +74,11 @@ const linker = [
             ['_zp', 0x10, 0x20],
         ]);
     });
+    (0, mocha_1.it)('hides single-underscore segment bounds', function () {
+        const symbols = { s_BSS: 0x300, l_BSS: 0x100, _buffer: 0x300 };
+        const vars = (0, memmaplayout_1.findLargeVariables)(symbols, native.concat(linker), { minVarSize: 16 });
+        assert_1.default.deepEqual(vars.map(v => v.name), ['_buffer']);
+    });
     (0, mocha_1.it)('skips the last symbol of a native-only RAM segment', function () {
         const vars = (0, memmaplayout_1.findLargeVariables)({ _a: 0x100, _b: 0x200 }, native, { minVarSize: 16 });
         assert_1.default.deepEqual(vars.map(v => v.name), ['_a']);

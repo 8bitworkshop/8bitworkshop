@@ -61,6 +61,7 @@ class VCSPlatform extends baseplatform_1.BasePlatform {
         super(...arguments);
         this.frame = null; // see captureVideo()
         this.capturing = false;
+        this.muted = false;
         // TODO: super hack for ProbeBitmap view
         this.machine = {
             cpuCyclesPerLine: 76 // NTSC
@@ -216,6 +217,21 @@ class VCSPlatform extends baseplatform_1.BasePlatform {
         // for browser autostart
         Javatari.room.speaker.powerOff();
         Javatari.room.speaker.powerOn();
+        this.applyMute();
+    }
+    setMuted(muted) {
+        this.muted = muted;
+        this.applyMute();
+    }
+    applyMute() {
+        const speaker = Javatari.room && Javatari.room.speaker;
+        if (!speaker)
+            return;
+        // pause/debug also mute Javatari's speaker; only play while running
+        if (this.muted || !this.isRunning())
+            speaker.mute();
+        else
+            speaker.play();
     }
     advance() {
         Javatari.room.console.clockPulse();
@@ -258,14 +274,13 @@ class VCSPlatform extends baseplatform_1.BasePlatform {
         this.lastBreakState = null;
         Javatari.room.console.disableDebug();
         Javatari.room.console.onBreakpointHit = null;
-        if (this.isRunning())
-            Javatari.room.speaker.play();
+        this.applyMute();
     }
     reset() {
         Javatari.room.console.powerOff();
         Javatari.room.console.resetDebug();
         Javatari.room.console.powerOn();
-        Javatari.room.speaker.play();
+        this.applyMute();
     }
     getOriginPC() {
         return (this.readAddress(0xfffc) | (this.readAddress(0xfffd) << 8)) & 0xffff;

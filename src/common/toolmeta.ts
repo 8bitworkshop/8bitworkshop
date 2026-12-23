@@ -22,7 +22,10 @@
  * (unless noWorkerBuild) and vice versa.
  */
 
-import { getRootBasePlatform } from "./util";
+import { getBasePlatform, getRootBasePlatform } from "./util";
+import { URUST_RS8_CHILDREN, URUST_RS8_MODULES } from "./urustmods";
+
+export { URUST_RS8_CHILDREN, URUST_RS8_MODULES };
 
 export type ToolKind =
   | 'compiler'      // source -> object/output (cc65, sdcc, cmoc, oscar64, ...)
@@ -78,15 +81,24 @@ export interface ServerToolConfig {
 }
 
 export interface ToolIncludePattern {
-  re: RegExp;
+  /** The directive's regex; omitted by a pattern that only provides `scan`. */
+  re?: RegExp;
   group?: number;
   suffix?: string;
+  /** rewrite the filename (from `group`, or the last group) before `suffix`.
+   *  Gets the whole match so it can use other groups, e.g. Rust's `a::b` ->
+   *  `a/b` when `b` is a child module of `a`. */
+  transform?: (name: string, m: RegExpExecArray) => string;
   /** true for system includes (#include <foo.h>) -- resolved from the
    *  toolchain filesystem, not the project; used for UI links only,
    *  not for build dependency scanning */
   system?: boolean;
+  /** More filenames than the regex matches, e.g. one per item of a brace
+   *  group. `index` is the item's offset in the text, so the editor can group
+   *  it with its directive; `name` is final (no `suffix`/`transform`). */
+  scan?: (text: string) => { index: number; name: string }[];
 }
-   
+
 export interface ToolMeta {
   /** join key, e.g. 'cc65', 'dasm', 'llvm-mos'. Note: 'remote:' is a transport
    *  prefix, not part of the id -- getToolMeta() strips it. */
@@ -104,6 +116,10 @@ export interface ToolMeta {
   extensions: string[];
   /** CodeMirror editor mode (was TOOL_TO_SOURCE_STYLE) */
   editorStyle?: string;
+  /** editor style for files with a particular extension, when one tool
+   *  consumes more than one language (urust's `.uasm` is assembly, `.rs` is
+   *  Rust). Keys are lowercase extensions. */
+  editorStyles?: { [ext: string]: string };
   /** documentation URL (was TOOL_TO_HELPURL). Where upstream publishes
    *  version tags, link to the tag matching TOOL_META.version so docs stay
    *  accurate for the vendored binary; refresh when bumping version. */
@@ -171,9 +187,14 @@ export interface ToolMeta {
 //// shared dependency-parsing patterns (from src/ide/project.ts)
 
 // C / most assemblers: [.#%]?include|incbin|embed "file", //#resource "file"
+// The resource form is also useful to tools whose own include syntax has no
+// way to name a non-source file (e.g. urust's custom board TOML).
+export const SHARED_RESOURCE_PATTERNS: RegExp[] = [
+  /^\s*([;']|[/][/])#(resource)\s+"(.+?)"/gm,
+];
 export const SHARED_INCLUDE_PATTERNS: RegExp[] = [
   /^\s*[.#%]?(include|incbin|embed)\s+"(.+?)"/gmi,
-  /^\s*([;']|[/][/])#(resource)\s+"(.+?)"/gm,
+  ...SHARED_RESOURCE_PATTERNS,
 ];
 
 // dasm accepts include/incbin file names without quotes as well as quoted
@@ -249,6 +270,119 @@ export const ECS_INCLUDE_PATTERNS: RegExp[] = [
 export const DIALOG_INCLUDE_PATTERNS: RegExp[] = [
   /^\s*%%\s*#include\s+"(.+?)"/gm,
 ];
+
+// urust: include_bytes!("file") and include_str!("file"); the path is relative
+// to the including source file, like the other tools' include directives.
+// `mod foo;` pulls in foo.rs (or foo/mod.rs, or foo.uasm) beside the including
+// file, the way rustc resolves a module, so those files ride along as includes.
+// `use foo::...;` only names a module `mod` already declared; it is still
+// scanned so the editor can link it. A `.uasm` file's `import foo` becomes
+// `mod foo; use foo::*;`, so it names the same module files. The rs8 register
+// modules resolve to the sources
+// shipped in urust-fs.zip (see the tool's includeDirs): urust splices them in
+// from its .wasm, so they're copied out again for the editor to read; path
+// keywords (self/super/crate) stay out. urust loads modules itself -- no
+// separate link step is involved.
+const URUST_MOD_PATTERN = /^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/gm;
+// `.uasm` imports a local module with `import kernels` (no semicolon in the
+// grammar, but accept one): urust translates it to `mod kernels; use
+// kernels::*;`. `import rs8::...` is a library module, matched below.
+const URUST_IMPORT_PATTERN = /^\s*import\s+(?!rs8\b)([A-Za-z_][A-Za-z0-9_]*)(?:\s*::.*?)?\s*(?:;.*)?$/gm;
+// The module/child table is generated from the zip the editor can open
+// (scripts/urustmods.mjs -> src/common/urustmods.ts); test/unit/testurust.ts
+// checks it against the zip both ways, so a module urust adds cannot go
+// unlisted. `rs8::lib` is the crate root, not a module a program can name.
+const URUST_RS8_MODULE_PATTERN = new RegExp(
+  `\\brs8::(${URUST_RS8_MODULES.join('|')})(?:::([A-Za-z_][A-Za-z0-9_]*))?\\b`, 'g');
+// A `use` names the module (or one of its children) and then the items it
+// wants; only the module path becomes a file. A lowercase item after the
+// module (rs8::math::sin) stays with the module unless it is a known child.
+const URUST_RS8_MODULE: ToolIncludePattern = {
+  re: URUST_RS8_MODULE_PATTERN,
+  group: 1,
+  suffix: '.rs',
+  transform: (name, m) => {
+    const child = m[2];
+    return child && (URUST_RS8_CHILDREN[name] || []).includes(child) ? name + '/' + child : name;
+  },
+};
+
+/**
+ * The modules a `use rs8::{ .. }` group names, with each item's offset in
+ * `text`. One regex match cannot enumerate a group's items, so this walks the
+ * braces (nested groups included) and applies the same rule as the
+ * single-path pattern: `{io, reset}` is `io.rs` (`reset` is an item, not a
+ * module), and `{c64::util, nes::{console, X}}` is `c64/util.rs`,
+ * `nes/console.rs` and `nes.rs` (`X` stays with its module).
+ */
+export function scanRs8UseGroups(text: string): { index: number; name: string }[] {
+  const out: { index: number; name: string }[] = [];
+  const opener = /\brs8::\s*\{/g;
+  let m: RegExpExecArray | null;
+  while ((m = opener.exec(text))) {
+    const open = m.index + m[0].length - 1; // the '{'
+    const end = scanRs8Group(text, open + 1, [], out);
+    opener.lastIndex = Math.max(opener.lastIndex, end);
+  }
+  return out;
+}
+
+/** Walk one `{ .. }` group's items; returns the offset just past its `}`. */
+function scanRs8Group(text: string, i: number, prefix: string[], out: { index: number; name: string }[]): number {
+  let segs: string[] = [];
+  let start = i;
+  const emit = () => {
+    const path = prefix.concat(segs);
+    segs = [];
+    const module = path[0];
+    const child = path[1];
+    if (!module || !URUST_RS8_MODULES.includes(module)) return;
+    const known = child && (URUST_RS8_CHILDREN[module] || []).includes(child);
+    out.push({ index: start, name: known ? module + '/' + child + '.rs' : module + '.rs' });
+  };
+  while (i < text.length) {
+    const c = text[i];
+    if (c === ',') { emit(); i++; start = i; continue; }
+    if (c === '}') { emit(); return i + 1; }
+    if (c === '{') { i = scanRs8Group(text, i + 1, prefix.concat(segs), out); segs = []; start = i; continue; }
+    if (c === '/' || c === '*') { i++; continue; } // `::` slashes, a glob
+    const id = /^[A-Za-z_][A-Za-z0-9_]*/.exec(text.slice(i));
+    if (!id) { i++; continue; }
+    if (!segs.length) start = i;
+    segs.push(id[0]);
+    i += id[0].length;
+  }
+  return i;
+}
+
+export const URUST_INCLUDE_PATTERNS: (RegExp | ToolIncludePattern)[] = [
+  /\binclude_(?:bytes|str)!\s*\(\s*"(.+?)"\s*\)/g,
+  ...SHARED_RESOURCE_PATTERNS,
+  { re: URUST_MOD_PATTERN, suffix: '.rs' },
+  { re: URUST_MOD_PATTERN, suffix: '/mod.rs' },
+  { re: URUST_MOD_PATTERN, suffix: '.uasm' },
+  URUST_RS8_MODULE,
+  { re: /^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+(?!self\b|super\b|crate\b|rs8\b)([A-Za-z_][A-Za-z0-9_]*)\s*::/gm, suffix: '.rs' },
+  { re: /^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+(?!self\b|super\b|crate\b|rs8\b)([A-Za-z_][A-Za-z0-9_]*)\s*::/gm, suffix: '.uasm' },
+  { re: URUST_IMPORT_PATTERN, suffix: '.rs' },
+  { re: URUST_IMPORT_PATTERN, suffix: '/mod.rs' },
+  { re: URUST_IMPORT_PATTERN, suffix: '.uasm' },
+  // `use rs8::{io, reset};` -- every item of the group, nested groups too
+  { scan: scanRs8UseGroups },
+];
+
+/** urust's published documentation (an mdBook build). */
+export const URUST_DOCS_URL = 'https://8bitworkshop.com/docs/urust/';
+
+/**
+ * URL for an urust error topic (`topic` in `--error-format json`) in the
+ * published docs, or undefined when the topic is missing or malformed. The
+ * slugs are stable and the mdBook headings carry them as explicit anchors.
+ */
+export function urustErrorDocURL(topic?: string | null): string | undefined {
+  if (!topic || !/^[A-Za-z0-9_-]+$/.test(topic)) return undefined;
+  return `${URUST_DOCS_URL}reference/errors.html#${topic}`;
+}
 
 //// preload filesystem names per tool/platform (was TOOL_PRELOADFS)
 
@@ -668,6 +802,20 @@ export const TOOL_META: { [id: string]: ToolMeta } = {
     linkPatterns: SHARED_LINK_PATTERNS,
   },
 
+  cvbasic: {
+    id: 'cvbasic', name: 'CVBasic', kind: 'compiler',
+    extensions: ['.bas'],
+    editorStyle: 'basic',
+    helpURL: 'https://github.com/nanochess/CVBasic/blob/master/manual.txt',
+    wasmModule: 'cvbasic',
+    version: '0.9.2',
+    defineFlag: '-D',
+    defineInline: true,
+    wasiFSZip: 'cvbasic-fs.zip',
+    includePatterns: SHARED_INCLUDE_PATTERNS,
+    linkPatterns: SHARED_LINK_PATTERNS,
+  },
+
   cc2600: {
     id: 'cc2600', name: 'CC2600', kind: 'compiler', arch: '6502',
     extensions: ['.cc2600'],
@@ -746,6 +894,27 @@ export const TOOL_META: { [id: string]: ToolMeta } = {
     wasiFSZip: 'dialog-fs.zip',
     includeDirs: ['/'],
     includePatterns: DIALOG_INCLUDE_PATTERNS,
+  },
+
+  // Rust subset for 8-bit CPUs (github.com/sehugg/urust); one WASI binary
+  // builds for devel-6502, nes, c64, atari8, vcs, apple2, vic20, coco and
+  // zx-spectrum (see URUST_PLATFORM_NAMES below)
+  urust: {
+    id: 'urust', name: 'urust', kind: 'compiler', arch: '6502',
+    extensions: ['.rs', '.uasm'],
+    editorStyle: 'rust',
+    editorStyles: { '.uasm': 'uasm' },
+    wasmModule: 'urust',
+    helpURL: URUST_DOCS_URL,
+    version: '0.0.1',
+    // the compiler embeds the rs8 sources; ship them as a WASI filesystem so
+    // the editor can open them (view-only -- the build uses the embedded ones)
+    wasiFSZip: 'urust-fs.zip',
+    includeDirs: ['/rs8'],
+    includePatterns: URUST_INCLUDE_PATTERNS,
+    platforms: {
+      zx: { buildArgs: { compiler: ['--format', 'z80'] } },
+    },
   },
 
   // ---- verilog / HDL ----
@@ -848,6 +1017,22 @@ export function getToolHelpURL(tool: string, platform?: string): string | undefi
 }
 
 /**
+ * The editor style for `fn`. A tool may consume more than one language, so
+ * an extension-specific `editorStyles` entry wins over its `editorStyle`
+ * (urust's `.uasm` is assembly, its `.rs` files are Rust).
+ */
+export function getEditorStyleForFilename(fn: string, meta?: ToolMeta): string | undefined {
+  let styles = meta ? [meta] : getToolMetaForFilename(fn);
+  for (let m of styles) {
+    for (let ext in m.editorStyles || {})
+      if (fn.endsWith(ext)) return m.editorStyles[ext];
+  }
+  if (meta) return meta.editorStyle;
+  for (let m of styles) if (m.editorStyle) return m.editorStyle;
+  return undefined;
+}
+
+/**
  * Return all tools that consume the given filename (longest extension match
  * first). Ambiguity is resolved by the platform, which picks from these.
  */
@@ -912,6 +1097,33 @@ export function getPreloadFSName(tool: string, platform?: string): string | unde
 export function getSkeletonName(tool: string): string {
   let meta = getToolMeta(tool);
   return (meta && meta.skeleton) ? meta.skeleton : tool.replace(/^remote:/, '');
+}
+
+/**
+ * urust's `--platform` names that differ from the 8bitworkshop platform root
+ * (the id without a `.emulator` suffix or a `-specialization`). A root not in
+ * this map or in URUST_PASSTHROUGH_ROOTS has no urust target, even though .rs
+ * selects urust on every 6502/Z80 platform (see toolselect.ts).
+ */
+export const URUST_PLATFORM_NAMES: { [root: string]: string } = {
+  'devel': 'devel-6502',
+  'zx': 'zx-spectrum',
+  'coleco': 'colecovision'
+};
+
+/** Platform roots urust targets under their own name. */
+const URUST_PASSTHROUGH_ROOTS = new Set([
+  'nes', 'c64', 'atari8', 'vcs', 'apple2', 'vic20', 'atari7800', 'msx', 'gb', 'coco',
+]);
+
+/** urust's `--platform` name for an 8bitworkshop platform id, if it has one. */
+export function urustPlatformName(platform: string): string | undefined {
+  // the 5200 shares the atari8 root but has its own urust backend and cart
+  // layout; resolving it by root would silently build an Atari 8-bit image
+  if (getBasePlatform(platform) === 'atari8-5200') return 'atari5200';
+  var root = getRootBasePlatform(platform);
+  if (URUST_PLATFORM_NAMES[root]) return URUST_PLATFORM_NAMES[root];
+  return URUST_PASSTHROUGH_ROOTS.has(root) ? root : undefined;
 }
 
 /**
@@ -1031,14 +1243,15 @@ export function getSharedFileSystemName(tool: string, platform?: string): string
 /**
  * Run a set of include/link patterns over source text, returning the
  * referenced filenames. The filename comes from the pattern's `group`, or
- * from the last capture group if unspecified, plus any implicit `suffix`.
+ * from the last capture group if unspecified; `transform` may rewrite it, then
+ * any implicit `suffix` is added.
  */
 export function matchDependencyPatterns(text: string, patterns: (RegExp | ToolIncludePattern)[]): string[] {
   let files: string[] = [];
   let lines = text.split('\n');
   for (let pat of patterns || []) {
     let p: ToolIncludePattern = pat instanceof RegExp ? { re: pat } : pat;
-    for (let line of lines) {
+    if (p.re) for (let line of lines) {
       let m;
       p.re.lastIndex = 0; // patterns are shared and global, so rewind first
       // matched per line, not over the whole file, so the `^`+`m`+`g`
@@ -1046,9 +1259,15 @@ export function matchDependencyPatterns(text: string, patterns: (RegExp | ToolIn
       // native call stack) at every line of a large source file
       while (m = p.re.exec(line)) {
         let fn = m[p.group != null ? p.group : m.length - 1];
-        if (fn) files.push(p.suffix ? fn + p.suffix : fn);
+        if (!fn) continue;
+        if (p.transform) fn = p.transform(fn, m);
+        files.push(p.suffix ? fn + p.suffix : fn);
       }
     }
+    // A scan enumerates what one match cannot (a brace group's items); its
+    // names are already final paths. One pass over the whole text, since a
+    // group may span lines.
+    if (p.scan) for (let hit of p.scan(text)) files.push(hit.name);
   }
   return files;
 }

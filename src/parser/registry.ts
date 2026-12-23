@@ -10,10 +10,12 @@ import { wiz, wizStreamParser } from "./lang-wiz";
 import { verilog, verilogStreamParser } from "./lang-verilog";
 import { inform6, inform6StreamParser } from "./lang-inform6";
 import { dialog, dialogStreamParser } from "./lang-dialog";
+import { uasm, uasmStreamParser } from "./lang-uasm";
 import { basic, basicStreamParser } from "./lang-basic";
 import { fastBasic, fastBasicStreamParser } from "./lang-fastbasic";
 import { batariBasic, batariBasicStreamParser } from "./lang-bataribasic";
 import { markdown } from "@codemirror/lang-markdown";
+import { rust } from "@codemirror/lang-rust";
 
 export type SymbolKind =
   | 'func' | 'macro' | 'type' | 'struct' | 'enum' | 'var'
@@ -49,6 +51,10 @@ export const parserRegistry: Record<string, ParserRegistryEntry> = {
     language: lang_c.c(),
     parser: null // Lezer-based, extracted via lrextract.ts
   },
+  rust: {
+    language: rust(),
+    parser: null // Lezer-based, extracted via lrextract.ts
+  },
   '6502': {
     language: asm6502(),
     parser: null // Lezer-based, extracted via lrextract.ts
@@ -60,6 +66,10 @@ export const parserRegistry: Record<string, ParserRegistryEntry> = {
   'text/x-wiz': {
     language: wiz(),
     parser: wizStreamParser
+  },
+  uasm: {
+    language: uasm(),
+    parser: uasmStreamParser
   },
   verilog: {
     language: verilog(),

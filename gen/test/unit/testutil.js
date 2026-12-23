@@ -10,6 +10,7 @@ const util_1 = require("../../src/common/util");
 const tokenizer_1 = require("../../src/common/tokenizer");
 const disasm6502_1 = require("../../src/common/cpu/disasm6502");
 const MOS6502_1 = require("../../src/common/cpu/MOS6502");
+const MOS65C02_1 = require("../../src/common/cpu/MOS65C02");
 var NES_CONIO_ROM_LZG = [
     76, 90, 71, 0, 0, 160, 16, 0, 0, 11, 158, 107, 131, 223, 83, 1, 9, 17, 21, 22, 78, 69, 83, 26, 2, 1, 3, 0, 22, 6, 120, 216,
     162, 0, 134, 112, 134, 114, 134, 113, 134, 115, 154, 169, 32, 157, 0, 2, 157, 0, 3, 157, 0, 4, 232, 208, 244, 32, 134, 130, 32, 85, 129, 169,
@@ -162,6 +163,20 @@ var NES_CONIO_ROM_LZG = [
         assert_1.default.deepStrictEqual(Array.from((0, util_1.decodeBase64Url)(std)), Array.from(data));
     });
 });
+(0, mocha_1.describe)('formatClocks', function () {
+    it('Should abbreviate clock counts', function () {
+        assert_1.default.strictEqual((0, util_1.formatClocks)(0), '0');
+        assert_1.default.strictEqual((0, util_1.formatClocks)(999), '999');
+        assert_1.default.strictEqual((0, util_1.formatClocks)(1000), '1K');
+        assert_1.default.strictEqual((0, util_1.formatClocks)(1234), '1.23K');
+        assert_1.default.strictEqual((0, util_1.formatClocks)(12345), '12.3K');
+        assert_1.default.strictEqual((0, util_1.formatClocks)(123456), '123K');
+        assert_1.default.strictEqual((0, util_1.formatClocks)(921288), '921K');
+        assert_1.default.strictEqual((0, util_1.formatClocks)(999999), '1M'); // rounds up instead of 1000K
+        assert_1.default.strictEqual((0, util_1.formatClocks)(80123456), '80.1M');
+        assert_1.default.strictEqual((0, util_1.formatClocks)(1234567890), '1.23G');
+    });
+});
 (0, mocha_1.describe)('EmuHalt', function () {
     it('Should detect emuhalt', function () {
         var e = new emu_1.EmuHalt("?");
@@ -221,6 +236,23 @@ var NES_CONIO_ROM_LZG = [
         if (meta1.il > 0)
             continue;
         //    assert.strictEqual(meta1.mn, meta2.mnenomic, `mnemonic ${hex(i)}: ${meta1.mn} != ${meta2.mnenomic}`);
+        assert_1.default.strictEqual(meta1.nb, meta2.insnlength, `insnLength ${(0, util_1.hex)(i)}: ${meta1.nb} != ${meta2.insnlength}`);
+        assert_1.default.strictEqual(meta1.c1, meta2.minCycles, `minCycles ${(0, util_1.hex)(i)}: ${meta1.c1} != ${meta2.minCycles}`);
+        assert_1.default.strictEqual(meta1.c1 + meta1.c2, meta2.maxCycles, `maxCycles ${(0, util_1.hex)(i)}: ${meta1.c1 + meta1.c2} != ${meta2.maxCycles}`);
+    }
+});
+// The 65C02 disassembly table must describe exactly what the 65C02 core executes:
+// every opcode the core patches has to agree on length and cycles, or the IDE's
+// code view steps through the wrong bytes. Unofficial NMOS opcodes (`il`) are
+// left alone by both, so they're skipped.
+(0, mocha_1.describe)('CPU metadata 65C02', function () {
+    let cpu = new MOS65C02_1.MOS65C02();
+    for (let i = 0; i < 256; i++) {
+        let meta1 = disasm6502_1.OPS_65C02[i];
+        if (meta1.il > 0)
+            continue;
+        let meta2 = cpu.getOpcodeMetadata(i);
+        assert_1.default.strictEqual(meta1.mn, meta2.mnenomic, `mnemonic ${(0, util_1.hex)(i)}: ${meta1.mn} != ${meta2.mnenomic}`);
         assert_1.default.strictEqual(meta1.nb, meta2.insnlength, `insnLength ${(0, util_1.hex)(i)}: ${meta1.nb} != ${meta2.insnlength}`);
         assert_1.default.strictEqual(meta1.c1, meta2.minCycles, `minCycles ${(0, util_1.hex)(i)}: ${meta1.c1} != ${meta2.minCycles}`);
         assert_1.default.strictEqual(meta1.c1 + meta1.c2, meta2.maxCycles, `maxCycles ${(0, util_1.hex)(i)}: ${meta1.c1 + meta1.c2} != ${meta2.maxCycles}`);

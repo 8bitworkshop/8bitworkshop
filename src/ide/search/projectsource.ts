@@ -120,6 +120,10 @@ export class ProjectSource implements SearchSource {
       case 'c':
       case 'h':
         return 'text/x-csrc';
+      case 'rs':
+        return 'rust';
+      case 'uasm':
+        return 'uasm';
       case 'asm':
       case 'a65':
       case 'inc':

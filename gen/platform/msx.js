@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const msx_1 = require("../machine/msx");
 const baseplatform_1 = require("../common/baseplatform");
 const emu_1 = require("../common/emu");
+const toolselect_1 = require("../common/toolselect");
 // https://github.com/Konamiman/MSX2-Technical-Handbook
 // https://www.msx.org/wiki/MSX_Cartridge_slot
 // http://map.grauw.nl/resources/msx_io_ports.php
@@ -16,6 +17,7 @@ var MSX_BIOS_PRESETS = [
     { id: 'siegegame.c', name: 'Siege Game' },
     { id: 'eliza.c', name: 'Eliza' },
     { id: 'hello.wiz', name: 'Hello (Wiz)' },
+    { id: 'hello.bas', name: 'Hello World (CVBasic)', category: 'CVBasic' },
 ];
 // TODO: share with coleco, sms
 var LIBCV_PRESETS = [
@@ -37,6 +39,7 @@ var LIBCV_PRESETS = [
 class MSXPlatform extends baseplatform_1.BaseZ80MachinePlatform {
     constructor() {
         super(...arguments);
+        this.getToolForFilename = toolselect_1.getToolForFilename_msx;
         this.getMemoryMap = function () {
             return { main: [
                     { name: 'BIOS', start: 0x0, size: 0x4000, type: 'rom' },
@@ -49,6 +52,7 @@ class MSXPlatform extends baseplatform_1.BaseZ80MachinePlatform {
     }
     newMachine() { return new msx_1.MSX1(); }
     getPresets() { return MSX_BIOS_PRESETS; }
+    getDefaultExtensions() { return [...super.getDefaultExtensions(), ".bas"]; }
     readAddress(a) { return this.machine.read(a); }
     readVRAMAddress(a) { return this.machine.readVRAMAddress(a); }
 }

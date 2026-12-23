@@ -371,8 +371,13 @@ class EmuCore {
     }
     /** Move the paddles (x, y in 0..255) and press buttons; ignored if the platform has none. */
     setPaddles(x, y, buttons) {
-        if (this.acceptsPaddles())
-            this.platform.setPaddles(x, y, buttons);
+        var _a, _b;
+        if (!this.acceptsPaddles())
+            return;
+        this.platform.setPaddles(x, y, buttons);
+        // A platform hands these to its machine in pollControls(), once per frame,
+        // but the timeline steps the machine without it. Deliver them now.
+        (_b = (_a = this.platform).pollControls) === null || _b === void 0 ? void 0 : _b.call(_a);
     }
     /** Clock cycles since power-up, for platforms that count them (HDL). */
     getClockCount() {
@@ -622,7 +627,15 @@ class EmuCore {
         const r = h.isInPast() ? h.seek((0, timeline_1.timestamp)(t.frame + 1, 0), trap) : h.recordFrame(trap);
         if (r.halt)
             throw r.halt;
+        // The timeline drives the machine directly, so the platform's own
+        // nextFrame() (which checks for a trap spin) is not in this path.
+        if (!r.trapped && r.at.step === 0)
+            this.checkTrapSpin();
         return r.trapped;
+    }
+    checkTrapSpin() {
+        var _a, _b;
+        (_b = (_a = this.platform).checkTrapSpin) === null || _b === void 0 ? void 0 : _b.call(_a);
     }
     advanceUntimed(trap) {
         const m = this.machine;
@@ -632,13 +645,17 @@ class EmuCore {
         // rewinds BaseDebugPlatform's saved state.
         if (trap && m) {
             m.advanceFrame(() => (hit = hit || !!trap()));
+            if (!hit)
+                this.checkTrapSpin();
         }
         else {
             const p = this.platform;
             if (p.nextFrame)
                 p.nextFrame();
-            else if (p.advance)
+            else if (p.advance) {
                 p.advance(false);
+                this.checkTrapSpin();
+            }
             hit = !!(trap === null || trap === void 0 ? void 0 : trap());
         }
         this.untimedFrames++;

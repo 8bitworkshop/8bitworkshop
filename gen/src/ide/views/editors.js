@@ -33,9 +33,12 @@ const assetdecorations_1 = require("./assetdecorations");
 const includedecorations_1 = require("./includedecorations");
 const baseviews_1 = require("./baseviews");
 const filters_1 = require("./filters");
+const debugline_1 = require("./debugline");
 const gutter_1 = require("./gutter");
 const visuals_1 = require("./visuals");
 const traceheat_1 = require("./traceheat");
+const disasmsource_1 = require("./disasmsource");
+const sourcevars_1 = require("../../common/sourcevars");
 // look ahead this many bytes when finding source lines for a PC
 exports.PC_LINE_LOOKAHEAD = 64;
 // Asset range tracking. Positions are automatically remapped through
@@ -100,6 +103,29 @@ function getEditorSelectionText(view) {
     if (range.empty)
         return '';
     return view.state.sliceDoc(range.from, range.to);
+}
+/** Executable line offsets for the gutter, keyed by source line. */
+function sourceLineOffsetMap(sourcefile) {
+    const offsets = new Map();
+    for (var info of (sourcefile && sourcefile.lines) || []) {
+        if (info.offset >= 0)
+            offsets.set(info.line, (0, util_1.hex)(info.offset & 0xffff, 4));
+    }
+    return offsets;
+}
+/**
+ * Draw the stopped function's variable values at the ends of the lines that
+ * name them, in the source view `view` showing `sourcefile`. Only a halted
+ * program has values worth showing. `stopLine` steers which line wins a
+ * variable (see inlineSourceValues).
+ */
+function drawInlineValues(view, sourcefile, stopLine) {
+    const p = ui_1.platform;
+    if (!sourcefile || typeof p.getInlineSourceValues !== "function" || ui_1.platform.isRunning())
+        return;
+    const doc = view.state.doc;
+    const values = p.getInlineSourceValues(sourcefile.lines, (n) => (n >= 1 && n <= doc.lines ? doc.line(n).text : null), stopLine);
+    (0, debugline_1.showInlineValues)(view, values);
 }
 class SourceEditor {
     constructor(path, mode) {
@@ -258,7 +284,6 @@ class SourceEditor {
                 theme,
                 editorTheme_1.editorTheme,
                 lineWrap ? view_1.EditorView.lineWrapping : [],
-                visuals_1.currentPc.field,
                 !minimalGutters ? [
                     gutter_1.offset.field,
                     gutter_1.offset.gutter,
@@ -269,8 +294,7 @@ class SourceEditor {
                     gutter_1.clock.field,
                     gutter_1.clock.gutter,
                 ] : [],
-                gutter_1.breakpointMarkers.field,
-                gutter_1.statusMarkers.gutter,
+                debugline_1.debugGutterExtensions,
                 view_1.EditorView.updateListener.of(update => {
                     for (let effect of update.transactions.flatMap(tr => tr.effects)) {
                         if (effect.is(gutter_1.breakpointMarkers.requestToggle)) {
@@ -288,11 +312,8 @@ class SourceEditor {
                         }
                     }
                 }),
-                gutter_1.errorMarkers.field,
                 visuals_1.errorMessages.field,
                 visuals_1.errorSpans.field,
-                gutter_1.currentPcMarker.field,
-                gutter_1.currentPcMarker.gutter,
                 visuals_1.highlightLines.field,
                 visuals_1.tracedLines.field,
                 assetRangesField,
@@ -319,7 +340,10 @@ class SourceEditor {
                     // system headers (<foo.h>) and unresolved files: toolchain
                     // filesystem via the read-only viewer
                     (0, ui_1.openHeaderFile)(filename);
-                }),
+                }, 
+                // one directive can offer several candidates (`mod foo;` -> foo.rs
+                // or foo/mod.rs); link to whichever file exists
+                (filename) => resolveIncludeFile(filename) != null),
                 filters_1.textTransformFilterCompartment.of([]),
                 // update file in project (and recompile) when edits made
                 view_1.EditorView.updateListener.of(update => {
@@ -471,7 +495,9 @@ class SourceEditor {
                     line = 1;
                 // an error on the line wins over a warning
                 if (!(info.severity === 'warning' && newErrors.has(line))) {
-                    newErrors.set(line, { msg: info.msg, warning: info.severity === 'warning' });
+                    newErrors.set(line, {
+                        msg: info.msg, warning: info.severity === 'warning', help: info.help, topic: info.topic
+                    });
                 }
                 // collect column-level spans
                 if (info.start != null && info.end != null && info.end > info.start) {
@@ -502,14 +528,11 @@ class SourceEditor {
         // TODO: recreate editor if gutter-bytes is used (verilog)
         this.clearErrors();
         var lstlines = this.sourcefile.lines || [];
-        const newOffsets = new Map();
+        const newOffsets = sourceLineOffsetMap(this.sourcefile);
         const newBytes = new Map();
         const newClocks = new Map();
         for (var info of lstlines) {
             //if (info.path && info.path != this.path) continue;
-            if (info.offset >= 0) {
-                newOffsets.set(info.line, (0, util_1.hex)(info.offset & 0xffff, 4));
-            }
             if (info.insns) {
                 var insnstr = info.insns.length > 9 ? ("...") : info.insns;
                 newBytes.set(info.line, insnstr);
@@ -563,36 +586,20 @@ class SourceEditor {
         });
     }
     setCurrentLine(line, moveCursor) {
-        var addCurrentMarker = (line) => {
-            this.editor.dispatch({
-                effects: [
-                    gutter_1.currentPcMarker.set.of(line.line),
-                    // Follow the execution point when stepping/hitting breakpoints. A
-                    // passive halt (e.g. the program ends while the user is typing) only
-                    // shows the gutter arrow, so it doesn't repaint/highlight the line
-                    // out from under the user's cursor.
-                    visuals_1.currentPc.effect.of(moveCursor ? line.line : null),
-                    ...(moveCursor ? [view_1.EditorView.scrollIntoView(this.editor.state.doc.line(line.line).from, { y: "center" })] : []),
-                ]
-            });
-        };
         this.clearCurrentLine(moveCursor);
         if (line) {
             // Validate line number is within document range (TODO: open disassembler)
             if (line.line < 1 || line.line > this.editor.state.doc.lines) {
                 return;
             }
-            addCurrentMarker(line);
-            if (moveCursor) {
-                const targetLine = this.editor.state.doc.line(line.line);
-                const pos = targetLine.from + (line.start || 0);
-                this.editor.dispatch({
-                    selection: { anchor: pos, head: pos },
-                    effects: view_1.EditorView.scrollIntoView(pos, { y: "center" })
-                });
-            }
+            (0, debugline_1.showDebugLine)(this.editor, line, moveCursor);
             this.currentDebugLine = line;
+            this.refreshInlineValues();
         }
+    }
+    /** Draw the stopped function's variable values (see drawInlineValues). */
+    refreshInlineValues() {
+        drawInlineValues(this.editor, this.sourcefile, this.currentDebugLine && this.currentDebugLine.line);
     }
     clearCurrentLine(moveCursor) {
         if (this.currentDebugLine) {
@@ -602,12 +609,8 @@ class SourceEditor {
             }
             this.currentDebugLine = null;
         }
-        this.editor.dispatch({
-            effects: [
-                gutter_1.currentPcMarker.set.of(null),
-                visuals_1.currentPc.effect.of(null),
-            ]
-        });
+        (0, debugline_1.clearDebugLine)(this.editor);
+        (0, debugline_1.showInlineValues)(this.editor, new Map());
     }
     getActiveLine() {
         if (this.sourcefile) {
@@ -695,9 +698,7 @@ class SourceEditor {
     }
     // push the store's breakpoints for this file into the gutter markers
     syncBreakpoints() {
-        const markers = breakpoints_1.bpStore.getSourceBreakpointsForFile(this.path)
-            .map(bp => ({ line: bp.line, enabled: bp.enabled }));
-        this.editor.dispatch({ effects: gutter_1.breakpointMarkers.setAll.of(markers) });
+        (0, debugline_1.syncBreakpointMarkers)(this.editor, this.path);
     }
 }
 exports.SourceEditor = SourceEditor;
@@ -706,7 +707,165 @@ exports.SourceEditor = SourceEditor;
 SourceEditor.tracingEnabled = false;
 ///
 const disasmWindow = 1024; // disassemble this many bytes around cursor
+// Assembly sources are already what the disassembly shows; interleaving them
+// would repeat every instruction. Compiled and interpreted sources (C, BASIC,
+// Rust, ...) are the ones whose lines are useful next to the disassembly.
+function isAssemblerSource(path) {
+    const meta = (0, toolmeta_1.getToolMeta)(ui_1.current_project.getToolForFilename(path));
+    return meta != null && meta.kind === 'assembler';
+}
+// Give the source lines interleaved into the disassembly their own color.
+// They are the only lines that start with "; file.c:12:", so a listing's or
+// instruction's comments on the same line stay the normal color.
+const disasmSourceDecoration = view_1.Decoration.line({ attributes: { class: "cm-disasm-source" } });
+function highlightDisasmSourceLines() {
+    function build(view) {
+        const ranges = [];
+        for (const { from, to } of view.visibleRanges) {
+            let pos = from;
+            while (pos <= to) {
+                const line = view.state.doc.lineAt(pos);
+                if ((0, disasmsource_1.isSourceComment)(line.text))
+                    ranges.push(disasmSourceDecoration.range(line.from));
+                pos = line.to + 1;
+            }
+        }
+        return view_1.Decoration.set(ranges, true);
+    }
+    return view_1.ViewPlugin.fromClass(class {
+        constructor(view) {
+            this.decorations = build(view);
+        }
+        update(update) {
+            if (update.docChanged || update.viewportChanged)
+                this.decorations = build(update.view);
+        }
+    }, {
+        decorations: v => v.decorations,
+    });
+}
+// Source text for listing files that are not in the project, fetched from the
+// tool or platform filesystem (urust's embedded rs8 modules) as the view asks
+// for it. The lookup is async, so the reader returns null until the text
+// arrives and calls onSourceLoaded to let the view ask again.
+const sharedSourceText = new Map();
+const sharedSourceLookups = new Map();
+// urust names its embedded modules `rs8/<module>.rs`, but the tool filesystem
+// has them under its include dir as `<module>.rs` (HeaderView strips the same
+// prefix); look them up the way it does.
+function sharedSourceKey(path) {
+    return path.startsWith('rs8/') ? path.substring('rs8/'.length) : path;
+}
+// Include the project's tool/platform so a cached source from another project
+// (e.g. a different toolchain's io.rs) cannot be used.
+function sharedSourceLookupKey(path) {
+    return [ui_1.current_project.platform_id, ui_1.current_project.getToolForFilename(ui_1.current_project.mainPath), sharedSourceKey(path)].join(':');
+}
+function lookupSharedSourceText(path) {
+    const key = sharedSourceLookupKey(path);
+    let lookup = sharedSourceLookups.get(key);
+    if (!lookup) {
+        lookup = lookupSharedFileText(sharedSourceKey(path)).then(text => {
+            if (text != null)
+                sharedSourceText.set(key, text);
+            return text;
+        }).catch(() => null);
+        sharedSourceLookups.set(key, lookup);
+    }
+    return lookup;
+}
+// Read source lines for the disassembly view. Source paths from a listing are
+// relative to the build (e.g. "main.c"), so resolve them against the project
+// files first. Caches both path lookups and file contents: one disassembly
+// refresh asks for the same file many times.
+function makeSourceLineReader(onSourceLoaded) {
+    const pathCache = new Map();
+    const textCache = new Map();
+    const sharedTextCache = new Map();
+    const requested = new Set();
+    const resolvePath = (path) => {
+        if (pathCache.has(path))
+            return pathCache.get(path);
+        const candidates = [
+            path,
+            ui_1.current_project.filename2path && ui_1.current_project.filename2path[path],
+            ui_1.current_project.stripLocalPath(path),
+        ];
+        let found = null;
+        for (const candidate of candidates) {
+            if (candidate && typeof ui_1.current_project.getFile(candidate) === 'string') {
+                found = candidate;
+                break;
+            }
+        }
+        if (!found && !path.startsWith('rs8/')) {
+            // the compiler may name the file without its folder (e.g. "main.c");
+            // fall back to a project file with the same name. Don't do this for
+            // urust's rs8 paths: a project file named apple2.rs is not the module
+            // the build compiled, and the bundled source is looked up below.
+            const want = (0, util_1.getFilenameForPath)(path);
+            ui_1.current_project.iterateFiles((fn, data) => {
+                if (found || typeof data !== 'string')
+                    return;
+                if ((0, util_1.getFilenameForPath)(fn) === want)
+                    found = fn;
+            });
+        }
+        pathCache.set(path, found);
+        return found;
+    };
+    const projectLines = (path) => {
+        const resolved = resolvePath(path);
+        if (!resolved)
+            return null;
+        let lines = textCache.get(resolved);
+        if (lines === undefined) {
+            const text = ui_1.current_project.getFile(resolved);
+            lines = typeof text === 'string' ? text.split(/\r?\n/) : null;
+            textCache.set(resolved, lines);
+        }
+        return lines;
+    };
+    const sharedLines = (path) => {
+        const key = sharedSourceKey(path);
+        let lines = sharedTextCache.get(key);
+        if (lines !== undefined)
+            return lines;
+        const lookupKey = sharedSourceLookupKey(path);
+        const text = sharedSourceText.get(lookupKey);
+        if (text == null) {
+            if (!requested.has(lookupKey)) {
+                requested.add(lookupKey);
+                lookupSharedSourceText(path).then(text => {
+                    if (text != null && onSourceLoaded)
+                        onSourceLoaded();
+                });
+            }
+            return null;
+        }
+        lines = text.split(/\r?\n/);
+        sharedTextCache.set(key, lines);
+        return lines;
+    };
+    return (path, line) => {
+        // an exact project file named rs8/... wins (the build may have used it);
+        // otherwise an rs8 path is the bundled module, not a mostly-matching
+        // project file with the same filename
+        let lines = typeof ui_1.current_project.getFile(path) === 'string'
+            ? projectLines(path)
+            : path.startsWith('rs8/') ? sharedLines(path) : projectLines(path);
+        if (lines == null && !path.startsWith('rs8/'))
+            lines = sharedLines(path);
+        return lines && line >= 1 && line <= lines.length ? lines[line - 1] : null;
+    };
+}
 class DisassemblerView {
+    constructor() {
+        // the address the window is centered on, so an async source-text lookup can
+        // redraw without jumping back to the PC
+        this.centerAddr = -1; // -1: never centered yet, so the first refresh always centers
+        this.sourceRefreshQueued = false;
+    }
     getSelectionText() {
         return getEditorSelectionText(this.disasmview);
     }
@@ -729,6 +888,7 @@ class DisassemblerView {
                 (0, search_1.highlightSelectionMatches)(),
                 disassemblyTheme_1.disassemblyTheme,
                 cobalt_1.cobalt,
+                highlightDisasmSourceLines(),
                 visuals_1.currentPc.field,
                 state_1.EditorState.tabSize.of(8),
                 state_1.EditorState.readOnly.of(true),
@@ -740,9 +900,18 @@ class DisassemblerView {
     refresh(moveCursor, centerAddr) {
         let state = ui_1.lastDebugState || ui_1.platform.saveState(); // TODO?
         let pc = centerAddr !== undefined ? centerAddr : (state.c ? state.c.PC : 0);
+        // re-center if the PC moved (e.g. Reset), else a doc replace scrolls to top
+        if (pc !== this.centerAddr)
+            moveCursor = true;
+        this.centerAddr = pc;
         let curline = 0;
         let selline = 0;
+        let lastSource = '';
         let addr2symbol = (ui_1.platform.debugSymbols && ui_1.platform.debugSymbols.addr2symbol) || {};
+        const dbg = ui_1.platform.debugSymbols;
+        const sourcelines = ui_1.current_project
+            ? (0, disasmsource_1.buildSourceLineMap)(ui_1.current_project.getListings(), makeSourceLineReader(() => this.sourceTextLoaded()), path => !isAssemblerSource(path))
+            : null;
         // TODO: not perfect disassembler
         let disassemble = (start, len) => {
             // TODO: use pc2visits
@@ -751,16 +920,17 @@ class DisassemblerView {
             while (ofs < len) {
                 let a = (start + ofs) | 0;
                 let disasm = ui_1.platform.disassemble(a, ui_1.platform.readAddress.bind(ui_1.platform));
-                /* TODO: look thru all source files
-                let srclinenum = sourcefile && this.sourcefile.offset2line[a];
-                if (srclinenum) {
-                  let srcline = getActiveEditor().getLine(srclinenum);
-                  if (srcline && srcline.trim().length) {
-                    s += "; " + srclinenum + ":\t" + srcline + "\n";
-                    curline++;
-                  }
+                if (sourcelines) {
+                    const srcline = sourcelines.get(a);
+                    if (srcline) {
+                        const sourcekey = srcline.path + '\0' + srcline.line;
+                        if (sourcekey !== lastSource) {
+                            s += (0, disasmsource_1.formatSourceComment)(srcline) + "\n";
+                            curline++;
+                            lastSource = sourcekey;
+                        }
+                    }
                 }
-                */
                 let bytes = "";
                 let comment = "";
                 for (let i = 0; i < disasm.nbytes; i++)
@@ -768,18 +938,8 @@ class DisassemblerView {
                 while (bytes.length < 14)
                     bytes += ' ';
                 let dstr = disasm.line;
-                if (addr2symbol && disasm.isaddr) { // TODO: move out
-                    dstr = dstr.replace(/([^#])[$]([0-9A-F]+)/, (substr, ...args) => {
-                        let addr = parseInt(args[1], 16);
-                        let sym = addr2symbol[addr];
-                        if (sym)
-                            return (args[0] + sym);
-                        sym = addr2symbol[addr - 1];
-                        if (sym)
-                            return (args[0] + sym + "+1");
-                        return substr;
-                    });
-                }
+                if (disasm.isaddr)
+                    dstr = (0, sourcevars_1.symbolizeOperand)(dstr, a, dbg);
                 if (addr2symbol) {
                     let sym = addr2symbol[a];
                     if (sym) {
@@ -797,16 +957,41 @@ class DisassemblerView {
         };
         var startpc = pc < 0 ? pc - disasmWindow : Math.max(0, pc - disasmWindow); // for 32-bit PCs w/ hi bit set
         let text = disassemble(startpc, pc - startpc) + disassemble(pc, disasmWindow);
-        this.disasmview.dispatch({
-            changes: { from: 0, to: this.disasmview.state.doc.length, insert: text }
-        });
+        // Replacing the whole doc collapses the scroll anchor to the top, so when
+        // we want the PC centered, do the replace + selection + scroll in ONE
+        // transaction (selection is in the new doc's coordinates).
+        const oldLen = this.disasmview.state.doc.length;
+        const newDoc = state_1.Text.of(text.split("\n"));
+        let lineFrom = -1;
+        if (moveCursor)
+            lineFrom = newDoc.line(Math.min(selline + 1, newDoc.lines)).from;
+        this.disasmview.dispatch(Object.assign({ changes: { from: 0, to: oldLen, insert: text } }, (moveCursor ? {
+            selection: { anchor: lineFrom, head: lineFrom },
+            effects: view_1.EditorView.scrollIntoView(lineFrom, { y: "center" }),
+        } : {})));
         if (moveCursor) {
-            const line = this.disasmview.state.doc.line(selline + 1);
-            this.disasmview.dispatch({
-                selection: { anchor: line.from, head: line.from },
-                effects: view_1.EditorView.scrollIntoView(line.from, { y: "center" }),
+            // the pane may have just been un-hidden (display:none -> shown), in which
+            // case CodeMirror's viewport measurement is stale; re-center after layout
+            requestAnimationFrame(() => {
+                if (this.centerAddr !== pc)
+                    return; // superseded by a newer refresh
+                this.disasmview.dispatch({
+                    effects: view_1.EditorView.scrollIntoView(this.disasmview.state.selection.main.head, { y: "center" }),
+                });
             });
         }
+    }
+    // A listing source outside the project (urust's rs8 modules) arrived from
+    // the worker; rebuild the interleaved source lines once, not per file.
+    sourceTextLoaded() {
+        if (this.sourceRefreshQueued)
+            return;
+        this.sourceRefreshQueued = true;
+        setTimeout(() => {
+            this.sourceRefreshQueued = false;
+            // re-center: a plain refresh(false) would leave the view scrolled to the top
+            this.refresh(true, this.centerAddr);
+        }, 0);
     }
     // jump to an address (or symbol), via the Go To Address prompt
     goToAddress(addr) {
@@ -938,9 +1123,10 @@ function resolveIncludeFile(fn) {
 // tool/language matches.
 function getLanguageForFilename(fn) {
     for (var meta of (0, toolmeta_1.getToolMetaForFilename)(fn)) {
-        if (!meta.editorStyle)
+        var style = (0, toolmeta_1.getEditorStyleForFilename)(fn, meta);
+        if (!style)
             continue;
-        var lang = (0, registry_1.getLanguageSupportForStyle)(meta.editorStyle);
+        var lang = (0, registry_1.getLanguageSupportForStyle)(style);
         if (lang)
             return lang;
     }
@@ -1003,6 +1189,11 @@ class HeaderView {
     constructor(fn) {
         this.fn = fn;
         this.languageCompartment = new state_1.Compartment();
+        this.dirtylisting = true;
+        // The text arrives asynchronously, and replacing it resets the scroll, so a
+        // request to reveal the PC line made before it arrives is kept until then.
+        this.textLoaded = false;
+        this.pendingReveal = false;
     }
     createDiv(parent) {
         var div = document.createElement('div');
@@ -1018,15 +1209,39 @@ class HeaderView {
                 state_1.EditorState.allowMultipleSelections.of(true),
                 (0, view_1.drawSelection)(),
                 (0, view_1.highlightActiveLine)(),
+                (0, view_1.highlightActiveLineGutter)(),
                 (0, search_1.highlightSelectionMatches)(),
+                // line numbers follow the user setting, like SourceEditor; the
+                // offset gutter below is the default view of code in headers
+                ...(0, settings_1.settingsExtensions)((0, settings_1.loadSettings)()),
+                (0, language_1.foldGutter)(),
                 (0, search_1.search)({ top: true }),
                 view_1.keymap.of(ideSearchKeymap),
                 this.languageCompartment.of(lang),
                 mbo_1.mbo,
                 editorTheme_1.editorTheme,
+                // offsets for the lines that the build actually compiled
+                gutter_1.offset.field,
+                gutter_1.offset.gutter,
+                // breakpoints and the debugger's current line, as in SourceEditor
+                // (a urust rs8 module is code the user steps into)
+                debugline_1.debugGutterExtensions,
                 state_1.EditorState.readOnly.of(true),
+                view_1.EditorView.updateListener.of(update => {
+                    for (let effect of update.transactions.flatMap(tr => tr.effects)) {
+                        if (effect.is(gutter_1.breakpointMarkers.requestToggle) && this.currentPath) {
+                            breakpoints_1.bpStore.toggleSourceLine(this.currentPath, effect.value);
+                        }
+                        if (effect.is(gutter_1.currentPcMarker.runToLine)) {
+                            const pc = this.sourcefile && this.sourcefile.line2offset.get(effect.value);
+                            if (pc >= 0)
+                                (0, ui_1.runToPC)([pc]);
+                        }
+                    }
+                }),
             ],
         });
+        (0, settings_1.registerEditor)(this.view);
         this.refresh(false);
         return div;
     }
@@ -1037,10 +1252,84 @@ class HeaderView {
     setHeaderText(text) {
         // (re)configure highlighting now that we know the actual path
         var lang = getLanguageForFilename(this.currentPath || this.fn || '') || (0, registry_1.getDefaultLanguageParser)();
+        // refresh() reloads the file every time; leave an identical document alone
+        // so its scroll position and markers survive
+        if (this.textLoaded && text === this.view.state.doc.toString()) {
+            this.refreshListing();
+            this.syncBreakpoints();
+            this.refreshDebugState(false);
+            return;
+        }
         this.view.dispatch({
             effects: this.languageCompartment.reconfigure(lang),
             changes: { from: 0, to: this.view.state.doc.length, insert: text }
         });
+        this.textLoaded = true;
+        // replacing the whole document drops the gutter markers, so they have to
+        // be applied again even if the listing itself is unchanged
+        this.dirtylisting = true;
+        this.refreshListing();
+        this.syncBreakpoints();
+        this.currentDebugLine = null; // the new document has no marker yet
+        this.refreshDebugState(this.pendingReveal);
+        this.pendingReveal = false;
+    }
+    // show the listing's code offsets for this header, when the build produced
+    // any (a declarations-only header has none)
+    refreshListing() {
+        if (!this.view || !this.currentPath)
+            return;
+        var lst = ui_1.current_project.getListingForFile(this.currentPath);
+        var sourcefile = (lst && lst.sourcefile) || null;
+        if (sourcefile !== this.sourcefile) {
+            this.sourcefile = sourcefile;
+            this.dirtylisting = true;
+        }
+        if (!this.dirtylisting)
+            return;
+        this.view.dispatch({ effects: gutter_1.offset.set.of(sourceLineOffsetMap(sourcefile)) });
+        this.dirtylisting = false;
+    }
+    // push the store's breakpoints for this file into the gutter markers
+    syncBreakpoints() {
+        if (!this.view || !this.currentPath)
+            return;
+        (0, debugline_1.syncBreakpointMarkers)(this.view, this.currentPath);
+    }
+    // mark the line the CPU is stopped at (yellow arrow, purple bar), if it is
+    // in this file; same rules as SourceEditor.refreshDebugState
+    refreshDebugState(moveCursor) {
+        if (!this.view)
+            return;
+        if (!this.textLoaded) {
+            this.pendingReveal = this.pendingReveal || moveCursor;
+            return;
+        }
+        var line = null;
+        var cpustate = ui_1.lastDebugState && ui_1.lastDebugState.c;
+        if (!cpustate && ui_1.platform.getCPUState && !ui_1.platform.isRunning())
+            cpustate = ui_1.platform.getCPUState();
+        if (this.sourcefile && cpustate) {
+            line = this.sourcefile.findLineForOffset(cpustate.EPC || cpustate.PC, exports.PC_LINE_LOOKAHEAD);
+        }
+        if (line && (line.line < 1 || line.line > this.view.state.doc.lines))
+            line = null;
+        // values change with every step, even when the line does not, so draw
+        // them before the unchanged-line early return below
+        if (line)
+            drawInlineValues(this.view, this.sourcefile, line.line);
+        else if (this.currentDebugLine)
+            (0, debugline_1.showInlineValues)(this.view, new Map()); // left the file
+        if (!moveCursor && (line === this.currentDebugLine || (!line && !this.currentDebugLine)))
+            return;
+        this.currentDebugLine = line;
+        if (line)
+            (0, debugline_1.showDebugLine)(this.view, line, moveCursor);
+        else
+            (0, debugline_1.clearDebugLine)(this.view);
+    }
+    tick() {
+        this.refreshDebugState(false);
     }
     refresh(moveCursor) {
         var fn = this.fn;
@@ -1052,6 +1341,8 @@ class HeaderView {
             fn = this.fn = decodeURIComponent(hash.substring('#headerview/'.length));
         }
         this.loadIncludeFile(fn);
+        this.refreshListing();
+        this.refreshDebugState(moveCursor);
     }
     async loadIncludeFile(fn) {
         this.requestedFn = fn;

@@ -5,21 +5,57 @@ exports.VIC20_WASMMachine = void 0;
 const emu_1 = require("../common/emu");
 const util_1 = require("../common/util");
 const wasmplatform_1 = require("../common/wasmplatform");
+// Offsets of the registers in the C structs that machine_get_debug_pointer()
+// returns, for the debug panes. The chips structs only hold integers, so the
+// offsets are the same in every WASM build of the machine.
+const VIA_PA = 0x00; // m6522_port_t { inpr, outr, ddr, pins }
+const VIA_PB = 0x0a;
+const VIA_T1 = 0x14; // m6522_timer_t { latch, counter, ... }
+const VIA_T2 = 0x1c;
+const VIA_IER = 0x24; // m6522_int_t { ier, ifr, pip }
+const VIA_IFR = 0x25;
+const VIA_ACR = 0x28;
+const VIA_PCR = 0x29;
+const VIA_SIZE = 56;
+// m6561_t starts with { uint64 pins, fetch_cb, user_data, bool debug_vis },
+// and pointers are 32 bits in WASM32, so regs[16] starts at byte 17.
+const VIC_REGS = 17;
+// indexes into the machine's machine_get_debug_pointer()
+const DEBUG_VIA1 = 1;
+const DEBUG_VIA2 = 2;
+const DEBUG_VIC = 3;
+const DEBUG_RAM0 = 5;
 class VIC20_WASMMachine extends wasmplatform_1.BaseWASMMachine {
     constructor() {
         super(...arguments);
         this.numTotalScanlines = 312;
         this.cpuCyclesPerLine = 71;
-        this.videoOffsetBytes = -24 * 4;
+        // the VIC-I draws its 22x23 character window centered in the frame,
+        // so no video offset is needed
+        this.videoOffsetBytes = 0;
         this.joymask0 = 0;
         this.joymask1 = 0;
     }
     getBIOSLength() { return 0x5000; }
     ;
-    loadBIOS(srcArray) {
-        super.loadBIOS(srcArray);
-    }
     async fetchBIOS() {
+        // use the real VIC-20 ROM set (BASIC, character ROM and KERNAL) if it is
+        // available, otherwise fall back to a tiny stub BIOS that only knows how
+        // to start an autostart cartridge
+        try {
+            const resp = await fetch('res/vic20/vic20.bios');
+            if (resp.status == 200) {
+                const bios = new Uint8Array(await resp.arrayBuffer());
+                if (bios.length == 0x5000) {
+                    this.allocateBIOS(bios);
+                    this.loadBIOS(bios);
+                    return;
+                }
+            }
+        }
+        catch (e) {
+            // no ROM set available, use the stub BIOS below
+        }
         let bios = new Uint8Array(20480);
         bios.set(DEFAULT_BIOS, bios.length - DEFAULT_BIOS.length);
         this.allocateBIOS(bios);
@@ -34,38 +70,24 @@ class VIC20_WASMMachine extends wasmplatform_1.BaseWASMMachine {
         // load rom
         if (this.romptr && this.romlen) {
             let rom = this.romarr;
-            this.exports.machine_load_rom(this.sys, this.romptr, this.romlen);
             let iscart = rom[4 + 2] == 0x41 && rom[5 + 2] == 0x30 && rom[6 + 2] == 0xC3 && rom[7 + 2] == 0xC2 && rom[8 + 2] == 0xCD;
             if (!iscart) {
-                this.prgstart = rom[0] + (rom[1] << 8); // get load address
-                // look for BASIC program start
-                if (this.prgstart == 0x1001) {
-                    this.prgstart = rom[2] + (rom[3] << 8) + 2; // point to after BASIC program
-                    console.log("prgstart", (0, util_1.hex)(this.prgstart));
+                // boot first: the KERNAL's cold start clears $0000-$03FF and
+                // initializes the BASIC pointers, so a PRG loaded before it
+                // could be damaged
+                this.exports.machine_exec(this.sys, 500000);
+                this.exports.machine_load_rom(this.sys, this.romptr, this.romlen);
+                this.prgstart = this.getPRGStart(rom);
+                console.log("prgstart", (0, util_1.hex)(this.prgstart));
+                if (this.hasBASIC()) {
+                    this.typeSYS(this.prgstart);
                 }
-                // is program loaded into RAM?
-                if (this.prgstart < 0x8000) {
-                    // advance BIOS a few frames
-                    this.exports.machine_exec(this.sys, 500000);
-                    // type in command (SYS 2061)
-                    var cmd = "SYS " + this.prgstart + "\r";
-                    console.log(cmd);
-                    for (var i = 0; i < cmd.length; i++) {
-                        var key = cmd.charCodeAt(i);
-                        this.exports.machine_exec(this.sys, 10000);
-                        this.exports.machine_exec(this.sys, 10000);
-                        this.exports.machine_key_down(this.sys, key);
-                        this.exports.machine_exec(this.sys, 10000);
-                        this.exports.machine_exec(this.sys, 10000);
-                        this.exports.machine_key_up(this.sys, key);
-                    }
-                    // advance clock until program starts
-                    for (var i = 0; i < 10000 && this.getPC() != this.prgstart; i++) {
-                        this.exports.machine_tick(this.sys);
-                    }
+                else {
+                    this.callAt(this.prgstart);
                 }
             }
             else {
+                this.exports.machine_load_rom(this.sys, this.romptr, this.romlen);
                 // get out of reset
                 //this.exports.machine_exec(this.sys, 100);
                 // wait until cartridge start
@@ -79,6 +101,95 @@ class VIC20_WASMMachine extends wasmplatform_1.BaseWASMMachine {
             // TODO: shouldn't we return here @ start of frame?
             // and stop probing
         }
+    }
+    // where to start a PRG: the SYS address of its BASIC stub, or else its
+    // load address. A BASIC program starts at $1001, or $0401 or $1201 with
+    // memory expansion; a stub with no SYS is assumed to be followed by
+    // machine code.
+    getPRGStart(prg) {
+        let loadaddr = prg[0] + (prg[1] << 8);
+        if (loadaddr != 0x1001 && loadaddr != 0x0401 && loadaddr != 0x1201)
+            return loadaddr;
+        // BASIC line: link(2) lineno(2) tokens... 0
+        let i = 6;
+        while (i < prg.length && (prg[i] == 0x20 || prg[i] == 0x3a))
+            i++;
+        if (prg[i++] == 0x9e) {
+            let addr = 0;
+            for (; i < prg.length; i++) {
+                let ch = prg[i];
+                if (ch >= 0x30 && ch <= 0x39)
+                    addr = addr * 10 + (ch & 0xf);
+                else if (ch != 0x20)
+                    break;
+            }
+            return addr;
+        }
+        return prg[2] + (prg[3] << 8) + 2; // point to after BASIC program
+    }
+    // does the BIOS have a BASIC ROM? ("CBMBASIC" signature at $C004)
+    hasBASIC() {
+        return "CBMBASIC".split('').every((ch, i) => this.exports.machine_mem_read(this.sys, 0xc004 + i) == ch.charCodeAt(0));
+    }
+    // type in "SYS addr" at the BASIC prompt and run until the program starts
+    typeSYS(addr) {
+        var cmd = "SYS " + addr + "\r";
+        console.log(cmd);
+        for (var i = 0; i < cmd.length; i++) {
+            var key = cmd.charCodeAt(i);
+            this.exports.machine_exec(this.sys, 10000);
+            this.exports.machine_exec(this.sys, 10000);
+            this.exports.machine_key_down(this.sys, key);
+            this.exports.machine_exec(this.sys, 10000);
+            this.exports.machine_exec(this.sys, 10000);
+            this.exports.machine_key_up(this.sys, key);
+        }
+        // advance clock until program starts
+        for (var i = 0; i < 200000 && this.getPC() != addr; i++) {
+            this.exports.machine_tick(this.sys);
+        }
+        if (this.getPC() != addr)
+            console.log("SYS did not start the program", (0, util_1.hex)(addr));
+    }
+    // no BASIC: call the program as if by JSR from the KERNAL's idle loop, so
+    // returning from it goes back to the idle loop (the cc65 startup ends with
+    // RTS). The CPU can't be pointed at an address from here, so hijack the
+    // IRQ vector ($0314) with a stub in the BASIC input buffer: when the next
+    // interrupt reaches it, it restores the registers and status the KERNAL
+    // pushed and jumps to the program, with the interrupted address - 1 left
+    // on the stack for the program's RTS.
+    callAt(addr) {
+        const STUB = 0x0200; // the BASIC input buffer, unused without BASIC
+        const rd = (a) => this.exports.machine_mem_read(this.sys, a);
+        const wr = (a, v) => this.exports.machine_mem_write(this.sys, a, v);
+        const cinv = [rd(0x314), rd(0x315)];
+        const stub = [
+            0xa9, cinv[0], 0x8d, 0x14, 0x03, // lda #<cinv; sta $0314
+            0xa9, cinv[1], 0x8d, 0x15, 0x03, // lda #>cinv; sta $0315
+            0x68, 0xa8, 0x68, 0xaa, 0x68, // pla; tay; pla; tax; pla
+            0x28, // plp
+            0x4c, addr & 0xff, addr >> 8, // jmp addr
+        ];
+        stub.forEach((v, i) => wr(STUB + i, v));
+        wr(0x314, STUB & 0xff);
+        wr(0x315, STUB >> 8);
+        // wait for the interrupt (the stub is entered with the SYNC pin set)
+        for (var i = 0; i < 200000 && !(this.getPC() == STUB && this.isStable()); i++) {
+            this.exports.machine_tick(this.sys);
+        }
+        if (i == 200000) {
+            console.log("no interrupt, can't start", (0, util_1.hex)(addr));
+            wr(0x314, cinv[0]);
+            wr(0x315, cinv[1]);
+            return;
+        }
+        // the stack holds Y, X, A, P, PCL, PCH (lowest address first)
+        this.exports.machine_save_cpu_state(this.sys, this.cpustateptr);
+        var sp = this.cpustatearr[9];
+        var lo = 0x100 + ((sp + 5) & 0xff);
+        var ret = rd(lo) + (rd(0x100 + ((sp + 6) & 0xff)) << 8) - 1;
+        wr(lo, ret & 0xff);
+        wr(0x100 + ((sp + 6) & 0xff), ret >> 8);
     }
     advanceFrame(trap) {
         // TODO: does this sync with VSYNC?
@@ -120,12 +231,25 @@ class VIC20_WASMMachine extends wasmplatform_1.BaseWASMMachine {
             o: this.readConst(pc),
         };
     }
+    getDebugStateOffset(index) {
+        var p = this.exports.machine_get_debug_pointer(this.sys, index);
+        return p - this.sys;
+    }
     saveState() {
         this.exports.machine_save_state(this.sys, this.stateptr);
+        // the debug panes want the chip registers at the moment of the save, so
+        // they travel in the state instead of being read from the live machine
+        let ram0 = this.getDebugStateOffset(DEBUG_RAM0);
+        let via1 = this.getDebugStateOffset(DEBUG_VIA1);
+        let via2 = this.getDebugStateOffset(DEBUG_VIA2);
+        let vic = this.getDebugStateOffset(DEBUG_VIC) + VIC_REGS;
         return {
             c: this.getCPUState(),
             state: this.statearr.slice(0),
-            ram: this.statearr.slice(18640, 18640 + 0x200), // ZP and stack (TODO)
+            ram: this.statearr.slice(ram0, ram0 + 0x200), // ZP and stack
+            via1: this.statearr.slice(via1, via1 + VIA_SIZE),
+            via2: this.statearr.slice(via2, via2 + VIA_SIZE),
+            vic: this.statearr.slice(vic, vic + 16),
             // the joystick mask lives on this object, not in the WASM state blob,
             // so it has to be saved explicitly or it leaks across a rewind
             joymask0: this.joymask0,
@@ -141,6 +265,55 @@ class VIC20_WASMMachine extends wasmplatform_1.BaseWASMMachine {
     }
     getVideoParams() {
         return { width: 232, height: 272, overscan: true, videoFrequency: 50, aspect: 1.5 };
+    }
+    getDebugCategories() {
+        return ['CPU', 'ZPRAM', 'Stack', 'VIA', 'VIC'];
+    }
+    // translate an address as the VIC-I sees it (14 bits, its own memory map)
+    // into the CPU address of the same memory, or "ROM" for the character ROM
+    vicAddressToCPU(addr) {
+        if (addr < 0x2000)
+            return 'ROM $' + (0, util_1.hex)(0x8000 + (addr & 0xfff), 4);
+        return '$' + (0, util_1.hex)((addr - 0x2000) & 0xffff, 4);
+    }
+    // format one VIA, in the style of the C64's CIA pane
+    viaToString(name, m) {
+        let t1 = m[VIA_T1 + 2] + m[VIA_T1 + 3] * 256;
+        let t2 = m[VIA_T2 + 2] + m[VIA_T2 + 3] * 256;
+        let s = `${name}\n`;
+        s += ` A: Out ${(0, util_1.hex)(m[VIA_PA + 1])}  In ${(0, util_1.hex)(m[VIA_PA + 0])}  DDR ${(0, util_1.hex)(m[VIA_PA + 2])}`;
+        s += `   T1 ${(0, util_1.hex)(t1, 4)}\n`;
+        s += ` B: Out ${(0, util_1.hex)(m[VIA_PB + 1])}  In ${(0, util_1.hex)(m[VIA_PB + 0])}  DDR ${(0, util_1.hex)(m[VIA_PB + 2])}`;
+        s += `   T2 ${(0, util_1.hex)(t2, 4)}\n`;
+        s += ` ACR ${(0, util_1.hex)(m[VIA_ACR])}  PCR ${(0, util_1.hex)(m[VIA_PCR])}`;
+        s += `  IER ${(0, util_1.hex)(m[VIA_IER])}  IFR ${(0, util_1.hex)(m[VIA_IFR])}\n`;
+        return s;
+    }
+    getDebugInfo(category, state) {
+        switch (category) {
+            case 'VIA': {
+                let s = '';
+                s += this.viaToString('VIA 1 ($9110)  joystick, cassette, NMI', state.via1);
+                s += this.viaToString('VIA 2 ($9120)  keyboard, cassette, IRQ', state.via2);
+                return s;
+            }
+            case 'VIC': {
+                let m = state.vic;
+                // screen memory is at A13..A9 from $9005 bits 4-7 and $9002 bit 7
+                // (A8 must be 0, the screen needs a 512 byte page)
+                let screen = ((m[5] & 0xf0) << 6) | ((m[2] & 0x80) << 2);
+                // character memory is the $9005 low nibble, in 1K steps
+                let charmem = (m[5] & 0x0f) << 10;
+                let s = 'Mode: TEXT\n';
+                s += `Raster: ${(0, util_1.lpad)(this.getRasterY(), 3)}`;
+                s += `   Border ${m[15] & 7}  Background ${(m[15] >> 4) & 0xf}  Aux ${(m[14] >> 4) & 0xf}`;
+                s += `  Volume ${m[14] & 0xf}\n`;
+                s += `Screen: ${this.vicAddressToCPU(screen)}   `;
+                s += `Char: ${this.vicAddressToCPU(charmem)}\n`;
+                s += (0, emu_1.dumpRAM)(m, 0x9000, 16);
+                return s;
+            }
+        }
     }
     setKeyInput(key, code, flags) {
         // TODO: handle shifted keys

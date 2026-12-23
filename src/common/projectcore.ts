@@ -196,6 +196,11 @@ export function processListings(listings: CodeListingMap) {
 // look up the per-source-file view (see processListings) for `path`
 export function findSourceFileForPath(lst: CodeListing, path: string): SourceFile {
   if (!lst || !lst.sourcefiles) return null;
+  // a path that ends the same way wins (urust's rs8/console.rs vs
+  // rs8/apple2/console.rs), before the bare filename is compared
+  for (var p in lst.sourcefiles) {
+    if (p == path || p.endsWith('/' + path)) return lst.sourcefiles[p];
+  }
   var want = getFilenameForPath(getFilenamePrefix(path));
   for (var p in lst.sourcefiles) {
     if (getFilenameForPath(getFilenamePrefix(p)) == want) return lst.sourcefiles[p];
@@ -220,6 +225,10 @@ export function getListingForFile(listings: CodeListingMap, path: string, mainPa
       return withSourceFileForPath(listings[lstfn], stripped);
   }
   for (var lstfn in listings) {
+    if (lstfn.endsWith('/' + stripped)) // e.g. a urust header `gfx/span.rs` for rs8/gfx/span.rs
+      return withSourceFileForPath(listings[lstfn], stripped);
+  }
+  for (var lstfn in listings) {
     if (getFilenamePrefix(lstfn) == fnprefix)
       return withSourceFileForPath(listings[lstfn], stripped);
   }
@@ -241,4 +250,30 @@ export function mergeSegments(nativeSegs: Segment[], linkerSegs: Segment[]): Seg
   }
   segs.sort((a, b) => a.start - b.start);
   return segs;
+}
+
+/**
+ * The set of PCs that begin a source line, for source-level step over.
+ * Compilers like urust emit one entry per expression, so one source line can
+ * have many entries at consecutive addresses. Only the first entry of each run
+ * (in address order) on the same file+line counts, or step over would stop
+ * after nearly every instruction.
+ */
+export function sourceLineStartPCs(listings: CodeListingMap): Set<number> {
+  var entries: SourceLine[] = [];
+  for (var lstfn in listings || {}) {
+    var sourcefile = listings[lstfn].sourcefile;
+    if (!sourcefile) continue;
+    for (var line of sourcefile.lines) {
+      if (line.offset >= 0) entries.push(line);
+    }
+  }
+  entries.sort((a, b) => a.offset - b.offset);
+  var pcs = new Set<number>();
+  var prev: SourceLine = null;
+  for (var e of entries) {
+    if (!prev || prev.line != e.line || prev.path != e.path) pcs.add(e.offset);
+    prev = e;
+  }
+  return pcs;
 }

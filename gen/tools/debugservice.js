@@ -8,6 +8,7 @@
 // toward it, a few frames at a time, so it can still take a pause request.
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.DebugService = void 0;
+const baseplatform_1 = require("../common/baseplatform");
 const breakpoints_1 = require("../common/breakpoints");
 const breakcond_1 = require("../common/breakcond");
 const debugtree_1 = require("../common/debugtree");
@@ -17,6 +18,7 @@ const symbolfile_1 = require("../common/symbols/symbolfile");
 const symbolvalue_1 = require("../common/symbols/symbolvalue");
 const util_1 = require("../common/util");
 const runscript_1 = require("./runscript");
+const sourcevars_1 = require("../common/sourcevars");
 // how far before an address to start disassembling, per instruction wanted
 const MAX_INSN_BYTES = 4;
 class DebugService {
@@ -27,9 +29,12 @@ class DebugService {
         this.debug = new debugcontroller_1.DebugController(target);
         this.script = new runscript_1.RunScript(target, s => { this.scriptOut += s; }, this.debug);
     }
-    /** A new build: its listings and symbols. */
+    /** A new build: its listings, symbols and debug info. */
     setBuild(build) {
-        this.script.setDebugContext((0, debugcontroller_1.buildDebugContext)(build));
+        this.ctx = (0, debugcontroller_1.buildDebugContext)(build);
+        this.script.setDebugContext(this.ctx);
+        // the platform's debug tree reads symbols and source variables from here
+        this.target.platform.debugSymbols = new baseplatform_1.DebugSymbols(build.symbolmap || {}, build.debuginfo || {}, build.symbolsizes);
     }
     capabilities() {
         const t = this.target;
@@ -148,6 +153,24 @@ class DebugService {
         bytes.forEach((b, i) => this.target.write((addr + i) & 0xffff, b & 0xff));
         return bytes.length;
     }
+    /**
+     * The source variables to draw at the ends of the lines of `path` while
+     * stopped (see inlineSourceValues): `name = value` text by 1-based line.
+     * Empty while running, or without variable info for the file.
+     */
+    inlineValues(path) {
+        var _a, _b, _c, _d;
+        const p = this.target.platform;
+        const sf = (_c = (_b = (_a = this.ctx) === null || _a === void 0 ? void 0 : _a.getListingForFile) === null || _b === void 0 ? void 0 : _b.call(_a, path)) === null || _c === void 0 ? void 0 : _c.sourcefile;
+        if (this.running || !sf || typeof p.getInlineSourceValues !== 'function')
+            return [];
+        const text = sf.text.split('\n');
+        // the stop line only steers which line wins a variable when it is in this file
+        const src = this.debug.sourceAt(this.target.getPC());
+        const here = src && ((_d = this.ctx.getListingForFile(src.path)) === null || _d === void 0 ? void 0 : _d.sourcefile) === sf ? src.line : null;
+        const values = p.getInlineSourceValues(sf.lines, (n) => (n >= 1 && n <= text.length ? text[n - 1] : null), here);
+        return [...values].map(([line, text]) => ({ line, text }));
+    }
     /** The debug tree's entries under `path` (names from earlier calls). */
     debugTree(path) {
         const tree = this.target.getDebugTree();
@@ -197,7 +220,7 @@ class DebugService {
             let bytes = '';
             for (let b = 0; b < n; b++)
                 bytes += (0, util_1.hex)(this.target.read((a + b) & 0xffff), 2) + ' ';
-            const line = { addr: a & 0xffff, bytes: bytes.trim(), text: d ? d.line : '???' };
+            const line = { addr: a & 0xffff, bytes: bytes.trim(), text: d ? (d.isaddr ? (0, sourcevars_1.symbolizeOperand)(d.line, a & 0xffff, this.target.platform.debugSymbols) : d.line) : '???' };
             const sym = this.debug.symbolAt(a & 0xffff);
             if (sym && sym.offset === 0)
                 line.symbol = sym.name;

@@ -68,9 +68,11 @@ const hdlhost_1 = require("./hdlhost");
 const recorder_1 = require("../common/recorder");
 const util_1 = require("../common/util");
 const toolmeta_1 = require("../common/toolmeta");
+const version_1 = require("../common/version");
 const platforms_1 = require("../worker/platforms");
 const listingutils_1 = require("../worker/listingutils");
 const workertypes_1 = require("../common/workertypes");
+const projectcore_1 = require("../common/projectcore");
 const errorreport_1 = require("./errorreport");
 const _index_1 = require("../platform/_index");
 const dialogs_1 = require("./dialogs");
@@ -78,6 +80,7 @@ const settings_1 = require("./settings");
 const storage_1 = require("./storage");
 const project_1 = require("./project");
 const services_1 = require("./services");
+const presetfilter_1 = require("./presetfilter");
 const shareexport_1 = require("./shareexport");
 const sync_1 = require("./sync");
 const toolbar_1 = require("./toolbar");
@@ -89,6 +92,7 @@ const asseteditor_1 = require("./views/asseteditor");
 const baseviews_1 = require("./views/baseviews");
 const debugviews_1 = require("./views/debugviews");
 const editors_1 = require("./views/editors");
+const errormarkup_1 = require("./views/errormarkup");
 const helpview_1 = require("./views/helpview");
 const helptopics_1 = require("./helptopics");
 const treeviews_1 = require("./views/treeviews");
@@ -112,6 +116,7 @@ var tabPausedEmulator = false; // did a tab switch (mobile tab mode) pause the e
 var debugSessionActive; // has the user entered a debug session? (drives debug shortcut chips)
 var current_output; // current ROM (or other object)
 var current_preset; // current preset object (if selected)
+var selectedPresetFilter; // category filter for the project selector
 var store; // persistent store
 const isElectron = (0, util_1.parseBool)(exports.qs.electron);
 const isEmbed = (0, util_1.parseBool)(exports.qs.embed);
@@ -138,7 +143,10 @@ function getWorkerParams() {
 // editor styles and help URLs live in the tool registry (src/common/toolmeta.ts)
 function newWorker() {
     // TODO: return new Worker("https://8bitworkshop.com.s3-website-us-east-1.amazonaws.com/dev/gen/worker/bundle.js");
-    return new Worker("./gen/worker/bundle.js");
+    // The build id in the query string makes Firefox refetch the bundle after a
+    // rebuild (hard reload doesn't cover workers); the worker reuses it for its
+    // own fetches via cacheBust().
+    return new Worker("./gen/worker/bundle.js" + (typeof __BUILD_ID__ != 'undefined' ? '?v=' + __BUILD_ID__ : ''));
 }
 const hasLocalStorage = function () {
     try {
@@ -173,11 +181,22 @@ class UserPrefs {
     getLastPreset() {
         return hasLocalStorage && !isEmbed && localStorage.getItem("__lastid_" + exports.store_id);
     }
+    setPresetFilter(id) {
+        if (hasLocalStorage && !isEmbed)
+            localStorage.setItem("__presetfilter_" + exports.platform_id, id);
+    }
+    getPresetFilter() {
+        return hasLocalStorage && !isEmbed && localStorage.getItem("__presetfilter_" + exports.platform_id);
+    }
     getLastPlatformID() {
         return hasLocalStorage && !isEmbed && localStorage.getItem("__lastplatform");
     }
     getLastRepoID(platform) {
         return hasLocalStorage && !isEmbed && platform && localStorage.getItem("__lastrepo_" + platform);
+    }
+    // no platform has ever been loaded in this browser, so this is a first launch
+    isFirstVisit() {
+        return hasLocalStorage && !isEmbed && !localStorage.getItem("__lastplatform");
     }
     shouldCompleteTour() {
         return hasLocalStorage && !isEmbed && !localStorage.getItem("8bitworkshop.hello");
@@ -314,12 +333,25 @@ function newDropdownListItem(id, text) {
 // Toolchain headers opened via include badges: each gets its own window
 // entry (alongside the listings) so it shows in the window list.
 var openHeaderViews = [];
-function openHeaderFile(fn) {
+function registerHeaderView(fn) {
     if (!openHeaderViews.includes(fn)) {
         openHeaderViews.push(fn);
         exports.projectWindows.setCreateFunc('#headerview/' + fn, () => new editors_1.HeaderView(fn));
         refreshWindowList();
     }
+}
+// urust's debug info names the embedded rs8 modules `rs8/<module>.rs`; the
+// editor opens them as `<module>.rs` (see the tool's includeDirs). The debugger
+// needs their window to show a stop or a breakpoint inside one.
+function headerWindowForListing(lstfn) {
+    if (!lstfn.startsWith('rs8/') || exports.current_project.getFile(lstfn) != null)
+        return null;
+    var fn = lstfn.substring('rs8/'.length);
+    registerHeaderView(fn);
+    return '#headerview/' + fn;
+}
+function openHeaderFile(fn) {
+    registerHeaderView(fn);
     var hash = '#headerview/' + fn;
     if (window.location.hash !== hash) {
         window.location.hash = hash.substring(1);
@@ -353,13 +385,13 @@ function refreshWindowList() {
         }
     }
     function loadEditor(path) {
-        var _a;
         var tool = exports.platform.getToolForFilename(path);
         // hack because .h files can be DASM or CC65
         if (tool == 'dasm' && path.endsWith(".h") && getCurrentMainFilename().endsWith(".c")) {
             tool = 'cc65';
         }
-        var mode = tool && ((_a = (0, toolmeta_1.getToolMeta)(tool)) === null || _a === void 0 ? void 0 : _a.editorStyle);
+        var meta = tool && (0, toolmeta_1.getToolMeta)(tool);
+        var mode = meta && (0, toolmeta_1.getEditorStyleForFilename)(path, meta);
         return new editors_1.SourceEditor(path, mode);
     }
     function addEditorItem(id) {
@@ -517,7 +549,7 @@ async function loadProject(preset_id) {
         await loadMainWindow(preset_id);
         // don't alert if we selected "new file" unless there's a problem
         if (!exports.qs.newfile) {
-            (0, dialogs_1.alertInfo)("Could not find file \"" + preset_id + "\"<br><br>" +
+            (0, dialogs_1.alertInfo)("Could not find file \"" + preset_id + "\"\n\n" +
                 "Creating new " + (skel ? tool : "blank") + " file.");
         }
         else if (!skel && !tool) {
@@ -647,7 +679,7 @@ function handleFileUpload(files) {
             else {
                 exports.qs.file = files[0].name;
                 bootbox.confirm({
-                    message: "Open '" + DOMPurify.sanitize(exports.qs.file) + "' as main project file?",
+                    message: "Open '" + (0, util_1.escapeHTML)(exports.qs.file) + "' as main project file?",
                     buttons: {
                         confirm: { label: "Open As New Project" },
                         cancel: { label: "Include/Link With Project Later" },
@@ -706,7 +738,7 @@ async function _openLocalDirectory(e) {
 }
 async function promptUser(message) {
     return new Promise((resolve, reject) => {
-        bootbox.prompt(DOMPurify.sanitize(message), (result) => {
+        bootbox.prompt((0, util_1.plainTextToHTML)(message), (result) => {
             resolve(result);
         });
     });
@@ -793,7 +825,7 @@ function _revertFile(e) {
                     (0, dialogs_1.alertError)("Can only revert built-in examples.");
                 return;
             }
-            bootbox.confirm("Reset '" + DOMPurify.sanitize(fn) + "' to default?", (ok) => {
+            bootbox.confirm("Reset '" + (0, util_1.escapeHTML)(fn) + "' to default?", (ok) => {
                 if (ok) {
                     if (isBinary) {
                         wnd.setData(data);
@@ -814,7 +846,7 @@ function _deleteFile(e) {
     var wnd = exports.projectWindows.getActive();
     if (wnd && wnd.getPath) {
         var fn = exports.projectWindows.getActiveID();
-        bootbox.confirm("Delete '" + DOMPurify.sanitize(fn) + "'?", (ok) => {
+        bootbox.confirm("Delete '" + (0, util_1.escapeHTML)(fn) + "'?", (ok) => {
             if (ok) {
                 store.removeItem(fn).then(() => {
                     // if we delete what is selected
@@ -839,7 +871,7 @@ function _renameFile(e) {
     if (wnd && wnd.getPath && exports.current_project.getFile(wnd.getPath())) {
         var fn = exports.projectWindows.getActiveID();
         bootbox.prompt({
-            title: "Rename '" + DOMPurify.sanitize(fn) + "' to?",
+            title: "Rename '" + (0, util_1.escapeHTML)(fn) + "' to?",
             value: fn,
             callback: (newfn) => {
                 var data = exports.current_project.getFile(wnd.getPath());
@@ -863,15 +895,22 @@ function _renameFile(e) {
         (0, dialogs_1.alertError)("Cannot rename the active window.");
     }
 }
-function populateExamples(sel) {
+function populateExamples(sel, filter, groupLabel) {
     let files = {};
     let optgroup;
     const PRESETS = exports.platform.getPresets ? exports.platform.getPresets() : [];
     for (var i = 0; i < PRESETS.length; i++) {
         var preset = PRESETS[i];
+        if (filter != presetfilter_1.PRESET_FILTER_ALL && preset.category != filter)
+            continue;
         var name = preset.chapter ? (preset.chapter + ". " + preset.name) : preset.name;
         var isCurrentPreset = preset.id == exports.current_project.mainPath;
-        if (preset.category) {
+        if (groupLabel) {
+            // a filter shows one group, labelled with the filter
+            if (!optgroup)
+                optgroup = $("<optgroup />").attr('label', groupLabel).appendTo(sel);
+        }
+        else if (preset.category) {
             optgroup = $("<optgroup />").attr('label', 'Examples: ' + preset.category).appendTo(sel);
         }
         else if (!optgroup) {
@@ -884,25 +923,30 @@ function populateExamples(sel) {
     }
     return files;
 }
-function populateRepos(sel) {
+function getPlatformRepos() {
+    const repos = [];
     if (hasLocalStorage && !isElectron) {
-        var n = 0;
-        var repos = (0, services_1.getRepos)();
-        if (repos) {
-            let optgroup = $("<optgroup />").attr('label', 'Repositories').appendTo(sel);
-            for (let repopath in repos) {
-                var repo = repos[repopath];
+        var allrepos = (0, services_1.getRepos)();
+        if (allrepos) {
+            for (let repopath in allrepos) {
+                var repo = allrepos[repopath];
                 if (repo.platform_id && (0, util_1.getBasePlatform)(repo.platform_id) == (0, util_1.getBasePlatform)(exports.platform_id)) {
-                    optgroup.append($("<option />").val(repo.url).text(repo.url.substring(repo.url.indexOf('/'))));
+                    repos.push({ id: repo.url, label: repo.url.substring(repo.url.indexOf('/')) });
                 }
             }
         }
     }
+    return repos;
 }
-async function populateFiles(sel, category, prefix, foundFiles) {
-    let keys = await store.keys();
-    if (!keys)
-        keys = [];
+function populateRepos(sel, repos, label) {
+    if (repos.length) {
+        let optgroup = $("<optgroup />").attr('label', label).appendTo(sel);
+        for (const repo of repos) {
+            optgroup.append($("<option />").val(repo.id).text(repo.label));
+        }
+    }
+}
+function populateFiles(sel, keys, category, prefix, foundFiles) {
     let optgroup;
     for (var i = 0; i < keys.length; i++) {
         let key = keys[i];
@@ -922,20 +966,93 @@ function finishSelector(sel) {
         sel.append($("<option />").val(main).text(main).attr('selected', 'selected'));
     }
 }
+// Keep in step with the filter menu's hidden-md/hidden-sm/hidden-xs classes in
+// index.html: the menu is only there on very large screens.
+const PRESET_FILTER_MIN_WIDTH = 1200;
+function isPresetFilterAvailable() {
+    return typeof window === 'undefined' || !window.matchMedia
+        || window.matchMedia('(min-width:' + PRESET_FILTER_MIN_WIDTH + 'px)').matches;
+}
+function updatePresetFilterMenu(filters, selected) {
+    const menu = $("#preset_filter_menu");
+    const button = $("#presetFilterButton");
+    if (filters.length <= 1) {
+        menu.hide();
+        button.removeClass("filtering");
+        return;
+    }
+    menu.show();
+    const filtering = selected != presetfilter_1.PRESET_FILTER_ALL;
+    button.toggleClass("filtering", filtering)
+        .attr('title', filtering ? 'Filter Projects (Filtering by ' + (0, presetfilter_1.getPresetFilterLabel)(filters, selected) + ')' : 'Filter Projects');
+    const ul = $("#presetFilterList").empty();
+    for (const filter of filters) {
+        const link = $('<a class="dropdown-item" href="#">')
+            .text(filter.label)
+            .attr('data-preset-filter', filter.key)
+            .on('click', (e) => {
+            e.preventDefault();
+            selectPresetFilter(filter.key);
+        });
+        if (filter.key == selected)
+            link.addClass("dropdown-item-checked");
+        ul.append($('<li>').append(link));
+    }
+}
+function selectPresetFilter(key) {
+    selectedPresetFilter = key;
+    userPrefs.setPresetFilter(key);
+    updateSelector();
+}
 async function updateSelector() {
     var sel = $("#preset_select").empty();
+    const PRESETS = exports.platform.getPresets ? exports.platform.getPresets() : [];
+    current_preset = PRESETS.find(preset => preset.id == exports.current_project.mainPath);
     if (!exports.repo_id) {
-        // normal: populate repos, examples, and local files
-        populateRepos(sel);
-        var foundFiles = populateExamples(sel);
-        await populateFiles(sel, "Local Files", "", foundFiles);
+        // normal: populate repos, examples, and local files, narrowed by the filter menu
+        const presetIds = new Set(PRESETS.map(preset => preset.id));
+        let keys = await store.keys();
+        if (!keys)
+            keys = [];
+        const localFiles = keys.filter(key => !presetIds.has(key));
+        const repos = getPlatformRepos();
+        if (selectedPresetFilter == null)
+            selectedPresetFilter = userPrefs.getPresetFilter();
+        let filter = presetfilter_1.PRESET_FILTER_ALL;
+        let filterLabel = "All";
+        if (isPresetFilterAvailable()) {
+            const filters = (0, presetfilter_1.getPresetFilters)(PRESETS, localFiles.length > 0, repos.length > 0);
+            selectedPresetFilter = (0, presetfilter_1.resolvePresetFilter)(filters, selectedPresetFilter);
+            updatePresetFilterMenu(filters, selectedPresetFilter);
+            filter = selectedPresetFilter;
+            filterLabel = (0, presetfilter_1.getPresetFilterLabel)(filters, filter);
+        }
+        else {
+            // the filter menu is hidden here, so don't narrow the picker by an
+            // invisible filter
+            $("#preset_filter_menu").hide();
+        }
+        // when a filter is on, the picker's option list says so at the top
+        const groupLabel = filter == presetfilter_1.PRESET_FILTER_ALL ? null : 'Filtering by category "' + filterLabel + '"';
+        const all = filter == presetfilter_1.PRESET_FILTER_ALL;
+        if (all || filter == presetfilter_1.PRESET_FILTER_REPOSITORIES) {
+            populateRepos(sel, repos, groupLabel || 'Repositories');
+        }
+        let foundFiles = {};
+        if (all || PRESETS.some(preset => preset.category == filter)) {
+            foundFiles = populateExamples(sel, filter, groupLabel);
+        }
+        if (all || filter == presetfilter_1.PRESET_FILTER_LOCAL_FILES) {
+            populateFiles(sel, localFiles, groupLabel || "Local Files", "", foundFiles);
+        }
         finishSelector(sel);
     }
     else {
+        $("#preset_filter_menu").hide();
         sel.append($("<option />").val('/').text('Leave Repository'));
         $("#repo_name").text((0, util_1.getFilenameForPath)(exports.repo_id) + '/').show();
         // repo: populate all files
-        await populateFiles(sel, exports.repo_id, "", {});
+        await populateFiles(sel, (await store.keys()) || [], exports.repo_id, "", {});
         finishSelector(sel);
     }
     // set click handlers
@@ -964,7 +1081,10 @@ function getErrorElement(err) {
         span.append(link);
         span.append('&nbsp;');
     }
-    span.append($('<span/>').text(err.msg));
+    var msg = $('<span/>');
+    (0, errormarkup_1.appendErrorText)(msg[0], err.msg);
+    span.append(msg);
+    (0, errormarkup_1.appendErrorHelp)(span[0], err.help, err.topic);
     return span;
 }
 function hideErrorAlerts() {
@@ -1072,9 +1192,18 @@ async function loadBIOSFromProject() {
     if (exports.platform.loadBIOS) {
         var biospath = exports.platform_id + '.rom';
         var biosdata = await store.getItem(biospath);
-        if (biosdata instanceof Uint8Array) {
+        if (biosdata != null && biosdata instanceof Uint8Array) {
             console.log('loading BIOS', biospath, biosdata.length + " bytes");
-            exports.platform.loadBIOS(biospath, biosdata);
+            try {
+                exports.platform.loadBIOS(biospath, biosdata);
+            }
+            catch (e) {
+                // A bad BIOS file must not lock us out of the IDE (and its file manager):
+                // the platform keeps running with its built-in BIOS, so we warn and go on.
+                console.log(e);
+                (0, dialogs_1.alertError)(`Could not load BIOS file "${biospath}": ${e.message || e + ''}\n\n` +
+                    'The emulator will use its built-in BIOS. Delete or rename the file to fix this.');
+            }
         }
         else {
             console.log('BIOS file must be binary');
@@ -1096,7 +1225,8 @@ function showDebugInfo(state) {
         debugCategory = allcats[0];
     var s = state && exports.platform.getDebugInfo(debugCategory, state);
     if (typeof s === 'string') {
-        var hs = lastDebugInfo ? (0, util_1.highlightDifferences)(lastDebugInfo, s) : s;
+        // plain text: it can contain the program's own strings and symbol names
+        var hs = lastDebugInfo ? (0, util_1.highlightDifferences)(lastDebugInfo, s) : (0, util_1.escapeHTML)(s);
         meminfo.show();
         meminfomsg.html(hs);
         var catspan = $('<div class="mem_info_links">');
@@ -1165,7 +1295,7 @@ function promptGoToAddress() {
                 return; // canceled or empty
             var addr = parseGoToTarget(result);
             if (isNaN(addr) || addr < 0) {
-                (0, dialogs_1.alertError)("Can't find address or symbol: " + DOMPurify.sanitize(result));
+                (0, dialogs_1.alertError)("Can't find address or symbol: " + result);
                 return;
             }
             wnd.goToAddress(addr);
@@ -1243,6 +1373,7 @@ function findListingLocation(pc) {
         filename2path: exports.current_project.filename2path,
         isWindow: (id) => exports.projectWindows.isWindow(id),
         findWindowWithFilePrefix: (fn) => exports.projectWindows.findWindowWithFilePrefix(fn),
+        headerWindowFor: headerWindowForListing,
         symbolAddrs: exports.platform.debugSymbols && exports.platform.debugSymbols.symbolAddrs,
     }, editors_1.PC_LINE_LOOKAHEAD);
 }
@@ -1419,19 +1550,7 @@ var sourcePcsCache = null;
 function getSourceLineStartPCs() {
     var listings = exports.current_project.getListings();
     if (!sourcePcsCache || sourcePcsCache.listings !== listings) {
-        var pcs = new Set();
-        if (listings) {
-            for (var lstfn in listings) {
-                var sourcefile = listings[lstfn].sourcefile;
-                if (!sourcefile)
-                    continue;
-                for (var line of sourcefile.lines) {
-                    if (line.offset >= 0)
-                        pcs.add(line.offset);
-                }
-            }
-        }
-        sourcePcsCache = { listings: listings, pcs: pcs };
+        sourcePcsCache = { listings: listings, pcs: (0, projectcore_1.sourceLineStartPCs)(listings) };
     }
     return sourcePcsCache.pcs;
 }
@@ -1516,7 +1635,7 @@ function armBreakpoints() {
 function syncEditorBreakpoints() {
     for (var id in exports.projectWindows.id2window) {
         var wnd = exports.projectWindows.id2window[id];
-        if (wnd instanceof editors_1.SourceEditor) {
+        if (wnd instanceof editors_1.SourceEditor || wnd instanceof editors_1.HeaderView) {
             try {
                 wnd.syncBreakpoints();
             }
@@ -1794,6 +1913,7 @@ function setupDebugControls() {
             resume();
     });
     uitoolbar.add('mod+shift+g', 'Resume', 'glyphicon-play', resume).prop('id', 'dbg_go');
+    setupAudioMute();
     // F8: single-key pause/resume toggle; chip shown via getGlobalShortcuts()
     uitoolbar.add('F8', 'Pause/Resume', '', togglePauseResume);
     // F1: context-sensitive help for the active view (editor/tool/platform)
@@ -1914,6 +2034,13 @@ function showContextHelp() {
     else {
         window.location.hash = hash;
     }
+}
+// Show the IDE's own version (from package.json) in the About menu.
+function showAppVersion() {
+    var label = (0, version_1.getAppVersionLabel)();
+    if (!label)
+        return;
+    $("#item_app_version").text("8bitworkshop " + label).show();
 }
 function openToolVersions() {
     const esc = (s) => String(s == null ? '' : s)
@@ -2134,28 +2261,14 @@ async function showWelcomeMessage() {
             steps.unshift({
                 element: "#dropdownMenuButton",
                 placement: 'right',
-                title: "Cookie Consent",
-                content: 'Before we start, we should tell you that this website stores persistent data in your browser. Review our <a href="/privacy.html" target="_new">privacy policy</a>.'
+                title: "Privacy Notice",
+                content: 'Before we start: we store persistent data in your browser and send performance data to our server. Review our <a href="/privacy.html" target="_new">privacy policy</a>.'
             });
             steps.push({
                 element: "#booksMenuButton",
                 placement: 'left',
                 title: "Books",
                 content: "Get some books that explain how to program all of this stuff, and write some games!"
-            });
-        }
-        if (isElectron) {
-            steps.unshift({
-                element: "#dropdownMenuButton",
-                placement: 'right',
-                title: "Developer Analytics",
-                content: 'BTW, we send stack traces to 8bitworkshop.com when exceptions are thrown. Hope that\'s ok.'
-            });
-            steps.unshift({
-                element: "#dropdownMenuButton",
-                placement: 'right',
-                title: "Welcome to 8bitworkshop Desktop!",
-                content: 'The directory "~/8bitworkshop" contains all of your file edits and built ROM images. You can create new projects under the platform directories (e.g. "c64/myproject")'
             });
         }
         var tour = new Tour({
@@ -2300,6 +2413,18 @@ function addPageFocusHandlers() {
         if (exports.platform && exports.platform.resize)
             setTimeout(exports.platform.resize.bind(exports.platform), 200);
     });
+    if (!isEmbed) {
+        // hide/show the filter with its breakpoint, and drop the narrowing while it
+        // is hidden so the picker never shows an invisible filter
+        var filterAvailable = isPresetFilterAvailable();
+        $(window).on("resize", () => {
+            var available = isPresetFilterAvailable();
+            if (available != filterAvailable) {
+                filterAvailable = available;
+                updateSelector();
+            }
+        });
+    }
 }
 // TODO: merge w/ player.html somehow?
 function renderControls(div) {
@@ -2323,47 +2448,107 @@ function renderControls(div) {
     }
     return div.children().length > 0;
 }
+const AUDIO_MUTED_KEY = '8bitworkshop.muted';
+let audioMuteButton = null;
+function loadAudioMutePref() {
+    if (hasLocalStorage && !isEmbed && localStorage.getItem(AUDIO_MUTED_KEY) === 'true') {
+        (0, audio_1.setAudioMuted)(true);
+    }
+}
+function saveAudioMutePref() {
+    if (hasLocalStorage && !isEmbed) {
+        localStorage.setItem(AUDIO_MUTED_KEY, (0, audio_1.isAudioMuted)() ? 'true' : 'false');
+    }
+}
+function updateAudioMuteButton() {
+    if (!audioMuteButton)
+        return;
+    const muted = (0, audio_1.isAudioMuted)();
+    audioMuteButton.attr('aria-pressed', muted ? 'true' : 'false')
+        .prop('title', muted ? 'Unmute' : 'Mute')
+        .toggleClass('active', muted)
+        .find('.glyphicon')
+        .toggleClass('glyphicon-volume-up', !muted)
+        .toggleClass('glyphicon-volume-off', muted);
+}
+function toggleAudioMute() {
+    const muted = !(0, audio_1.isAudioMuted)();
+    (0, audio_1.setAudioMuted)(muted);
+    saveAudioMutePref();
+    // hosts that own their audio (Javatari) need to hear about it too
+    if (exports.platform.setMuted)
+        exports.platform.setMuted(muted);
+    // Unmuting is itself the user gesture browsers require. Only resume a
+    // running emulator: unmuting while paused should not start it.
+    if (!muted && exports.platform && exports.platform.isRunning())
+        exports.platform.resume();
+}
+function setupAudioMute() {
+    // platforms either use the shared SampleAudio graph or implement setMuted
+    // for their own audio (Javatari); VCS/jt4 and MAME may have neither
+    const canMute = exports.platform && (exports.platform.audio || exports.platform.setMuted);
+    if (!canMute)
+        return;
+    audioMuteButton = uitoolbar.add('', 'Mute', 'glyphicon-volume-up', toggleAudioMute);
+    (0, audio_1.onAudioMuteChange)(updateAudioMuteButton);
+    if (exports.platform.setMuted)
+        exports.platform.setMuted((0, audio_1.isAudioMuted)());
+    updateAudioMuteButton();
+}
 function showAudioHint() {
     const hint = $("#emuaudiohint");
     if (!hint.length)
         return;
     let wasBlocked = false;
+    let unsubscribeState = null;
+    let unsubscribeMute = null;
     const update = () => {
         if ((0, audio_1.isAudioBlocked)()) {
             wasBlocked = true;
+            // an explicit mute is not the autoplay block, so don't promise to unmute
+            hint.text((0, audio_1.isAudioMuted)() ? 'Click screen to use controls' : 'Click screen to use controls and unmute audio');
             hint.show();
         }
         else {
             hint.hide();
-            if (wasBlocked)
-                unsubscribe();
+            if (wasBlocked) {
+                unsubscribeState && unsubscribeState();
+                unsubscribeMute && unsubscribeMute();
+            }
         }
     };
     // AudioContext.resume() is async, so wait for the context to actually start
     // instead of hiding on the click that asked it to.
-    const unsubscribe = (0, audio_1.onAudioStateChange)(update);
+    unsubscribeState = (0, audio_1.onAudioStateChange)(update);
+    unsubscribeMute = (0, audio_1.onAudioMuteChange)(update);
     update();
 }
 function showInstructions() {
     showAudioHint();
     var div = $("#emucontrols");
-    if (!renderControls(div))
-        return;
-    if (exports.platform_id.endsWith(".mame"))
+    var hasControls = renderControls(div);
+    if (hasControls && exports.platform_id.endsWith(".mame"))
         div.show(); // TODO: MAME seems to eat the focus() event
     var vcanvas = $("#emulator").find("canvas");
     if (vcanvas) {
-        vcanvas.on('focus', () => {
+        const focusHandler = () => {
             if (exports.platform.isRunning()) {
-                div.fadeIn(200);
-                // unlock audio for browser autoplay policy (resume() no-ops if already running;
-                // don't pair with pause() first -- suspend()/resume() are async and racing them
-                // here left the AudioContext stuck suspended)
+                if (hasControls)
+                    div.fadeIn(200);
+                // unlock audio for the browser's autoplay policy (resume() no-ops if
+                // already running; don't pair with pause() first -- suspend()/resume()
+                // are async and racing them here left the AudioContext stuck suspended).
+                // Do not change an explicit mute: only the mute button does that.
                 exports.platform.resume();
             }
-        });
+        };
+        vcanvas.on('focus', focusHandler);
+        // clicking an already-focused canvas doesn't fire focus, but it is still
+        // a user gesture that can unlock a suspended AudioContext
+        vcanvas.on('click', focusHandler);
         vcanvas.on('blur', () => {
-            div.fadeOut(200);
+            if (hasControls)
+                div.fadeOut(200);
         });
     }
 }
@@ -2438,6 +2623,7 @@ async function startPlatform() {
 function hideControlsForEmbed() {
     $('#dropdownMenuButton').hide();
     $('#platformsMenuButton').hide();
+    $('#preset_filter_menu').hide();
     $('#booksMenuButton').hide();
 }
 function updateBooksMenu() {
@@ -2561,15 +2747,33 @@ function getPlatformAndRepo() {
     if (!exports.platform_id) {
         if (isEmbed)
             (0, dialogs_1.fatalError)(`The 'platform' must be specified when embed=1`);
-        exports.platform_id = exports.qs.platform = "vcs";
+        // first launch: open a random demo from the books instead of Hello World
+        const demo = (0, books_1.firstVisitDemo)(exports.qs, userPrefs.isFirstVisit());
+        if (demo) {
+            console.log(`first launch: opening book demo ${demo.platform}/${demo.file}`);
+            exports.platform_id = exports.qs.platform = demo.platform;
+            exports.qs.file = demo.file;
+        }
+        else {
+            exports.platform_id = exports.qs.platform = "vcs";
+        }
     }
 }
 // start
 async function startUI() {
+    showAppVersion();
+    // earlier versions saved the GitHub token
+    if (hasLocalStorage)
+        (0, services_1.forgetStoredGithubToken)();
     // import from github?
     if (exports.qs.githubURL) {
-        (0, sync_1.importProjectFromGithub)(exports.qs.githubURL, true);
-        return;
+        if ((0, sync_1.confirmGithubImport)(exports.qs.githubURL)) {
+            (0, sync_1.importProjectFromGithub)(exports.qs.githubURL, true);
+            return;
+        }
+        // declined: start normally, without the link's file (it's in the repo)
+        delete exports.qs.githubURL;
+        delete exports.qs.file;
     }
     // repo= given, but not imported yet? offer to import it from github
     // (repo can be "user/repo" or "user/repo/tree/branch/...")
@@ -2581,6 +2785,7 @@ async function startUI() {
         delete exports.qs.repo; // continue without repo
     }
     getPlatformAndRepo();
+    loadAudioMutePref();
     (0, layout_1.setupSplits)({
         getPlatformId: () => exports.platform_id,
         isEmbed: isEmbed,
@@ -2656,11 +2861,20 @@ function getSaveState() {
 function emulationHalted(err) {
     var msg = (err && err.message) || msg;
     showExceptionAsError(err, msg);
+    const state = exports.platform.saveState ? exports.platform.saveState() : null;
+    // A trap halts with the PC on the compiler's spin stub; the address that
+    // faulted is on the stack. Show the arrow there, and keep it there: the
+    // final debug tick refreshes the editor from lastDebugState after we return.
+    if (state && state.c && err && err.pc != null) {
+        exports.lastDebugState = Object.assign(Object.assign({}, state), { c: Object.assign(Object.assign({}, state.c), { PC: err.pc }) });
+    }
+    else {
+        exports.lastDebugState = state;
+    }
     // passive refresh: show the PC gutter arrow but don't move the cursor or
     // repaint the current line, since the user may be typing
     exports.projectWindows.refresh(false);
-    if (exports.platform.saveState) {
-        const state = exports.platform.saveState();
+    if (state) {
         showDebugInfo(state);
         // don't do this because it'll mess with user selected window!
         //openRelevantListing(state);
@@ -2700,8 +2914,33 @@ function startUIWhenVisible() {
     }, {});
     observer.observe($("#emulator")[0]); //window.document.body);
 }
+/**
+ * Handlers for index.html's static elements. They're here because a Content
+ * Security Policy would block inline scripts and onclick attributes.
+ */
+function setupPageHandlers() {
+    // Menu links use href="#" (so they can have keyboard focus). Don't follow
+    // it, since the URL's hash selects a window. Listen in the capture phase, as
+    // the submenu handler below stops clicks from bubbling up to the document.
+    document.addEventListener('click', (e) => {
+        if (e.target instanceof Element && e.target.closest('a[href="#"]'))
+            e.preventDefault();
+    }, true);
+    // submenus open on click + hover
+    $(".dropdown-submenu").click(function (event) {
+        if (!$(event.target).hasClass('dropdown-item')) {
+            event.stopPropagation();
+        }
+        $(this).parent().siblings().removeClass('open');
+        $(this).parent().toggleClass('open');
+    });
+    $("#site_logo").click(() => { window.open('https://8bitworkshop.com/', '_8bitws'); });
+    $("#mem_info_close").click(() => { $('.mem_info').hide(); });
+    $("#error_alert_close").click(() => { $('.alert').hide(); });
+}
 /// start UI if in browser (not node)
 if (typeof process === 'undefined') {
+    setupPageHandlers();
     // if embedded, do not start UI until we scroll past it
     if (isEmbed && typeof IntersectionObserver === 'function') {
         startUIWhenVisible();

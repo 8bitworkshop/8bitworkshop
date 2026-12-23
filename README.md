@@ -19,11 +19,8 @@ for the complete list.
 ## Use Online
 
 Latest release:
-- https://8bitworkshop.com/redir.html
-
-Bleeding edge (built from HEAD):
+- https://8bitworkshop.com/latest/
 - https://8bitworkshop.github.io/8bitworkshop/
-- https://8bitworkshop.com/latest/ (same, redirects to GitHub)
 
 ## Features
 
@@ -46,11 +43,14 @@ Requirements:
 * `make` and `git`
 * Python 3 (for the local dev server)
 
-To clone just the main branch:
+To clone just the main branch, with blobs fetched lazily:
 
 ```sh
-git clone -b master --single-branch git@github.com:sehugg/8bitworkshop.git
+git clone --filter=blob:none -b master --single-branch \
+  git@github.com:8bitworkshop/8bitworkshop.git
 ```
+
+Drop the `--filter` option if you want to browse history offline.
 
 To build the 8bitworkshop IDE:
 
@@ -62,9 +62,6 @@ make
 
 `make` initializes git submodules, installs npm dependencies, builds the
 TypeScript and lezer grammars, and runs esbuild.
-
-To use GitHub integration locally, download the Firebase config file,
-e.g. https://8bitworkshop.com/v[version]/config.js
 
 ### Develop with VSCode
 

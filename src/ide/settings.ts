@@ -98,7 +98,7 @@ export function openSettings() {
   bootbox.dialog({
     onEscape: true,
     title: "Settings",
-    message: `<form id="settingsForm" onsubmit="return false">
+    message: `<form id="settingsForm">
        <div class="form-group"><label>Tab size: <input type="number" id="setting_tabSize" min="1" max="40" value="${settings.tabSize}" style="width:4em"></label></div>
        <div class="checkbox"><label><input type="checkbox" id="setting_tabsToSpaces" ${settings.tabsToSpaces ? 'checked' : ''}> Insert spaces when pressing TAB</label></div>
        <div class="checkbox"><label><input type="checkbox" id="setting_highlightSpecialChars" ${settings.highlightSpecialChars ? 'checked' : ''}> Highlight special characters</label></div>
@@ -138,4 +138,6 @@ export function openSettings() {
       }
     }
   });
+  // Enter would submit the form, reloading the page
+  $('#settingsForm').on('submit', (e) => e.preventDefault());
 }

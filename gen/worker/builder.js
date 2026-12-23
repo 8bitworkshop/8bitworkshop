@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.builder = exports.Builder = exports.BuildError = exports.store = exports.FileWorkingStore = exports.PWORKER = void 0;
+exports.cacheBust = cacheBust;
 exports.fixLineEndings = fixLineEndings;
 exports.errorResult = errorResult;
 exports.internalErrorResult = internalErrorResult;
@@ -31,6 +32,15 @@ const workertools_1 = require("./workertools");
 /// working file store and build steps
 const PSRC = "../../src/";
 exports.PWORKER = PSRC + "worker/";
+/**
+ * Append the worker's own query string (the IDE's build id, see newWorker()
+ * in ide/ui.ts) to a URL the worker fetches. Firefox's hard reload does not
+ * revalidate requests made from a worker, so without this a stale bundle or
+ * toolchain package survives cmd+shift+r. Empty in node tests.
+ */
+function cacheBust(url) {
+    return url + ((typeof location != 'undefined' && location.search) || '');
+}
 ;
 ///
 function fixLineEndings(data) {
@@ -394,7 +404,7 @@ function populateExtraFiles(step, fs, extrafiles, processFn) {
 function fetchLibraryFile(platform, name) {
     var xhr = new XMLHttpRequest();
     xhr.responseType = 'arraybuffer';
-    xhr.open("GET", exports.PWORKER + "lib/" + (0, util_1.getBasePlatform)(platform) + "/" + name, false); // synchronous request
+    xhr.open("GET", cacheBust(exports.PWORKER + "lib/" + (0, util_1.getBasePlatform)(platform) + "/" + name), false); // synchronous request
     xhr.send(null);
     return xhr.response && xhr.status == 200 ? new Uint8Array(xhr.response) : null;
 }

@@ -48,6 +48,7 @@ class LocalDebugBackend {
     async signalTree(...a) { return this.svc.signalTree(...a); }
     async symbols() { return this.svc.symbols(); }
     async disassemble(...a) { return this.svc.disassemble(...a); }
+    async inlineValues(...a) { return this.svc.inlineValues(...a); }
     async evaluate(...a) { return this.svc.evaluate(...a); }
     get svc() {
         if (!this.service)

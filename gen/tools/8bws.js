@@ -54,6 +54,7 @@ const verifyreplay_1 = require("./verifyreplay");
 const vcdfile_1 = require("./vcdfile");
 const debugcontroller_1 = require("../common/debugcontroller");
 const workertypes_1 = require("../common/workertypes");
+const baseplatform_1 = require("../common/baseplatform");
 const symbolfile_1 = require("../common/symbols/symbolfile");
 const testlib_1 = require("./testlib");
 const detect_1 = require("../common/detect");
@@ -322,6 +323,10 @@ async function openProgram(command, args, input) {
         (0, cliformat_1.fail)(command, `Cannot infer a platform from '${path.basename(input)}': pass --platform`);
     }
     const target = await openTarget(args, platformId);
+    // The IDE installs the build's symbols on the platform; do the same here so
+    // the debugger, the CLI's symbol lookups and the trap-spin watchdog see them.
+    if (built)
+        target.platform.debugSymbols = new baseplatform_1.DebugSymbols(built.symbolmap, built.result.debuginfo || {}, built.result.symbolsizes);
     // The temp file is always written as .rom, but some platforms use the title
     // to pick a load format -- an Atari XEX named .rom would load as a cartridge.
     if (built)

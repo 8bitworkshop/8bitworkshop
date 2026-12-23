@@ -301,6 +301,11 @@ class BaseMAMEPlatform {
 }
 exports.BaseMAMEPlatform = BaseMAMEPlatform;
 class BaseMAME6502Platform extends BaseMAMEPlatform {
+    constructor() {
+        super(...arguments);
+        /** True when the emulated machine's CPU has the 65C02's extra opcodes. */
+        this.cpu65c02 = false;
+    }
     getPC() {
         return this.getCPUReg('PC');
     }
@@ -319,7 +324,8 @@ class BaseMAME6502Platform extends BaseMAMEPlatform {
         };
     }
     disassemble(pc, read) {
-        return (0, disasm6502_1.disassemble6502)(pc, read(pc), read(pc + 1), read(pc + 2));
+        var b0 = read(pc), b1 = read(pc + 1), b2 = read(pc + 2);
+        return this.cpu65c02 ? (0, disasm6502_1.disassemble65C02)(pc, b0, b1, b2) : (0, disasm6502_1.disassemble6502)(pc, b0, b1, b2);
     }
     cpuStateToLongString(c) {
         return (0, baseplatform_1.cpuStateToLongString_6502)(c);

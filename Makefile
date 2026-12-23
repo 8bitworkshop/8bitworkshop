@@ -22,6 +22,11 @@ watchgrammars:
 		sleep 1; \
 	done
 
+# Install the tracked git hooks (.githooks/), including the pre-push test run.
+# Set core.hooksPath repo-locally so it doesn't affect other checkouts.
+hooks:
+	git config core.hooksPath .githooks
+
 # git submodules init and update, based on submodule status prefix:
 #   '-' = uninitialized
 #   '+' = different commit
@@ -40,7 +45,7 @@ buildtsc: submodules
 	npm run doctools
 	npm run esbuild
 
-prepare: buildtsc
+prepare: buildtsc hooks
 	cp node_modules/jquery/dist/jquery.min.js ./jquery/
 	cp -r node_modules/bootstrap/dist/* ./bootstrap/
 	cp node_modules/bootstrap-tourist/*.css node_modules/bootstrap-tourist/*.js ./lib/
@@ -64,6 +69,9 @@ getip:
 		ipconfig | grep IPv4; \
 	fi
 
+# address for the dev server; SERVE_BIND=0.0.0.0 to test from other devices
+SERVE_BIND ?= 127.0.0.1
+
 tsweb: submodules node_modules getip
 	npm run esbuild-clean
 	trap 'kill 0' EXIT; \
@@ -72,7 +80,7 @@ tsweb: submodules node_modules getip
 	make watchgrammars & \
 	npm run esbuild -- worker --watch & \
 	npm run esbuild -- ui --watch & \
-	python3 scripts/serveit.py 2>> /dev/null & \
+	python3 scripts/serveit.py --bind $(SERVE_BIND) $(SERVE_ARGS) 2>> /dev/null & \
 	wait
 
 astrolibre.b64.txt: astrolibre.rom

@@ -13,6 +13,7 @@ exports.cpuRegisters = cpuRegisters;
 exports.formatRegs = formatRegs;
 const emu_1 = require("../common/emu");
 const callprofile_1 = require("../common/callprofile");
+const sourcevars_1 = require("../common/sourcevars");
 const probe_1 = require("../common/probe");
 const util_1 = require("../common/util");
 const debugtree_1 = require("../common/debugtree");
@@ -53,6 +54,7 @@ exports.RUN_SCRIPT_HELP = [
     '  pc [N]                      - print PC + disassembly of N instructions',
     '  analyze                     - run the CPU timing analyzer from the reset vector',
     '  info                        - platform/machine debug info',
+    '  tree [PATH]                 - debug tree entries under PATH (nodes separated by dots)',
     '  paddle X Y [BUTTONS]        - move the paddle to X,Y (0-255); BUTTONS is a list of 0/1, like 1 0 0',
     '  signals [PATH]              - HDL signals under PATH (modules separated by dots; default the top)',
     '  vcd FILE [MAXMB] | vcd off  - record every clock\'s signal changes to a VCD file; .gz compresses; stops at MAXMB (default 1024, 0 = no limit); 8bws only',
@@ -258,7 +260,8 @@ class RunScript {
             for (let b = 0; b < d.nbytes; b++)
                 bytes += (0, util_1.hex)(this.target.read(addr + b)) + ' ';
         const label = this.addr2symbol[addr] ? `${this.addr2symbol[addr]}:\n` : '';
-        let line = `${label}  $${(0, util_1.hex)(addr, 4)}  ${bytes.padEnd(12)} ${(d ? d.line : '???').padEnd(20)}`;
+        const text = d ? (d.isaddr ? (0, sourcevars_1.symbolizeOperand)(d.line, addr, this.target.platform.debugSymbols) : d.line) : '???';
+        let line = `${label}  $${(0, util_1.hex)(addr, 4)}  ${bytes.padEnd(12)} ${text.padEnd(20)}`;
         if (withRegs)
             line += ' ' + formatRegs(this.target.getCPUState());
         return line.replace(/\s+$/, '');
@@ -589,6 +592,17 @@ class RunScript {
         for (const e of (0, debugtree_1.treeChildren)(root, path))
             this.out(`${e.name}${e.expandable ? '/' : ''} ${e.value}\n`);
     }
+    cmdTree(tokens) {
+        this.target.settle();
+        const root = this.target.getDebugTree();
+        if (!root)
+            throw new Error(`'${this.target.id}' has no debug tree`);
+        const path = tokens[1] ? tokens[1].split('.') : [];
+        for (const e of (0, debugtree_1.treeChildren)(root, path)) {
+            const name = e.name + (e.expandable ? '/' : '');
+            this.out(`${name}${e.value ? ' ' + e.value : ''}\n`);
+        }
+    }
     cmdPNG(tokens) {
         if (!tokens[1])
             throw new Error('usage: png FILE');
@@ -672,6 +686,7 @@ const COMMANDS = {
     'pc': RunScript.prototype.cmdPC,
     'analyze': RunScript.prototype.cmdAnalyze,
     'info': RunScript.prototype.cmdInfo,
+    'tree': RunScript.prototype.cmdTree,
     'signals': RunScript.prototype.cmdSignals,
     'png': RunScript.prototype.cmdPNG,
     'capture': RunScript.prototype.cmdCapture,

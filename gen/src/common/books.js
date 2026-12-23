@@ -2,8 +2,10 @@
 // books - the 8bitworkshop books, and which one covers a platform.
 // The IDE's Books menu and the VS Code extension's platform picker use it.
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.BOOKS = void 0;
+exports.BOOK_DEMOS = exports.BOOKS = void 0;
 exports.bookFor = bookFor;
+exports.pickRandomBookDemo = pickRandomBookDemo;
+exports.firstVisitDemo = firstVisitDemo;
 const util_1 = require("./util");
 exports.BOOKS = [
     { id: 'vcs', title: 'Making Games For The Atari 2600', url: 'https://www.amazon.com/dp/1541021304', image: 'book_a2600.png',
@@ -23,5 +25,30 @@ function bookFor(platform) {
     var root = (0, util_1.getRootBasePlatform)(platform);
     return exports.BOOKS.find(b => b.platforms.includes(base))
         || exports.BOOKS.find(b => b.platforms.includes(root));
+}
+// The demos a first-time visitor can land on instead of Hello World.
+// Each is a book's finished game, so the IDE opens on something that runs.
+exports.BOOK_DEMOS = [
+    { book: 'vcs', platform: 'vcs', file: 'examples/brickgame.a' },
+    { book: 'arcade', platform: 'galaxian-scramble', file: 'shoot2.c' },
+    { book: 'verilog', platform: 'verilog', file: 'racing_game_cpu.v' },
+    { book: 'nes', platform: 'nes', file: 'climber.c' },
+    { book: 'c64', platform: 'c64', file: 'side_scroller.c' },
+];
+/** A random book demo; rand is injectable so tests are deterministic. */
+function pickRandomBookDemo(rand = Math.random) {
+    return exports.BOOK_DEMOS[Math.floor(rand() * exports.BOOK_DEMOS.length) % exports.BOOK_DEMOS.length];
+}
+/**
+ * The demo to open on a first launch, or null to keep the default platform.
+ * A query that names its own platform, file, repo or upload keeps the old
+ * behavior (the platform's first preset on vcs).
+ */
+function firstVisitDemo(query, firstVisit, rand) {
+    if (!firstVisit)
+        return null;
+    if (query.platform || query.file || query.repo || query.importURL || query.file0_name)
+        return null;
+    return pickRandomBookDemo(rand);
 }
 //# sourceMappingURL=books.js.map

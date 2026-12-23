@@ -174,6 +174,10 @@ export interface WorkerError extends SourceLocation {
   msg:string,
   /** a missing severity means 'error'; only warnings leave a build successful */
   severity?:'error'|'warning',
+  /** extra advice lines from the tool (urust's `help` array); plain text, with backticks for code */
+  help?:string[],
+  /** stable help-page slug for more information (urust's `topic`) */
+  topic?:string,
 }
 
 export interface CodeListing {
@@ -237,11 +241,11 @@ export interface WorkerOutputResult<T> {
  * Types that carry a build's products extend this, and `buildProducts` copies
  * them, so a new field is added here and in that function only.
  */
-export type BuildProducts = Pick<WorkerOutputResult<unknown>, 'listings' | 'symbolmap' | 'symbolsizes' | 'segments'>;
+export type BuildProducts = Pick<WorkerOutputResult<unknown>, 'listings' | 'symbolmap' | 'symbolsizes' | 'segments' | 'debuginfo'>;
 
 export function buildProducts(r: BuildProducts): BuildProducts {
-  const { listings, symbolmap, symbolsizes, segments } = r;
-  return { listings, symbolmap, symbolsizes, segments };
+  const { listings, symbolmap, symbolsizes, segments, debuginfo } = r;
+  return { listings, symbolmap, symbolsizes, segments, debuginfo };
 }
 
 export function isUnchanged(result: WorkerResult) : result is WorkerUnchangedResult {

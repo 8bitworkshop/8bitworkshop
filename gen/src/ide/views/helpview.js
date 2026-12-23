@@ -147,7 +147,9 @@ function rewriteHelpLinks(root) {
 // comes from a GitHub project or other user-supplied content.
 function renderHelpBody(container, id) {
     const topic = getHelpTopic(id);
-    container.innerHTML = DOMPurify.sanitize(topic.html);
+    // no data-* attributes: Bootstrap 3 acts on them, and a data-toggle="modal"
+    // link loads its href into the page, scripts included
+    container.innerHTML = DOMPurify.sanitize(topic.html, { ALLOW_DATA_ATTR: false });
     rewriteHelpLinks(container);
 }
 class HelpView {
