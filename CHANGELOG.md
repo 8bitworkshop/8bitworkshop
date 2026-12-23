@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [4.0.1] - 2026-12-23
+
 ### Visual Studio Code extension (preview)
 
 See [extension/CHANGELOG.md](extension/CHANGELOG.md).
